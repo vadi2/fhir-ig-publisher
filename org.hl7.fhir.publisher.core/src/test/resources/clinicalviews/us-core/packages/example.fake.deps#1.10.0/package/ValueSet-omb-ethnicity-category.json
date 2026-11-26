@@ -1,0 +1,1 @@
+{"resourceType":"ValueSet","id":"omb-ethnicity-category","url":"http://hl7.org/fhir/us/core/ValueSet/omb-ethnicity-category","version":"1.10.0","name":"OMBEthnicityCategories","title":"OMB Ethnicity Categories","status":"active","compose":{"include":[{"system":"urn:oid:2.16.840.1.113883.6.238","concept":[{"code":"2135-2"},{"code":"2186-5"}]}]}}

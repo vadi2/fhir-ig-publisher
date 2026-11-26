@@ -13,8 +13,11 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.hl7.fhir.exceptions.FHIRException;
+import org.hl7.fhir.utilities.json.model.JsonArray;
 import org.hl7.fhir.utilities.json.model.JsonObject;
 import org.hl7.fhir.utilities.json.parser.JsonParser;
 
@@ -24,6 +27,10 @@ import org.hl7.fhir.utilities.json.parser.JsonParser;
  */
 @SuppressWarnings("unchecked")
 public class ClinicalViews {
+
+  // a view's id names its data file and is written into the page's markup
+  private static final Pattern VIEW_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9.\\-_]{0,99}");
+  private static final Pattern PROFILE_PAGE = Pattern.compile("StructureDefinition-([A-Za-z0-9.\\-]{1,64})\\.html");
 
   private final Path folder;
   private final List<Path> packageDirs = new ArrayList<>();
@@ -51,8 +58,22 @@ public class ClinicalViews {
     Map<String, Object> cfg = config == null ? new LinkedHashMap<>() : M(fromJson(config));
     Build b = new Build(folder, str(get(cfg, "titlePrefix", "")), packageDirs, manifest, expansions, warnings);
     List<Map<String, Object>> views = new ArrayList<>();
+    java.util.Set<String> ids = new java.util.HashSet<>();
     for (Map<String, Object> v : maps(cfg, "views")) {
+      String what = "The clinical view " + (v.containsKey("id") ? "'" + v.get("id") + "'" : "number " + (views.size() + 1));
+      if (!(v.get("id") instanceof String id) || !VIEW_ID.matcher(id).matches()) {
+        throw new FHIRException(what + " needs an id of letters, digits, '.', '-' and '_'");
+      }
+      if (!ids.add(id)) {
+        throw new FHIRException(what + " is in the configuration twice");
+      }
+      if (!(v.get("profile") instanceof String)) {
+        throw new FHIRException(what + " needs the id of its profile");
+      }
       views.add(with(v, "featured", true, "kind", get(v, "kind", "profile")));
+    }
+    if (b.sds.isEmpty()) {
+      b.warn("No StructureDefinition-*.json in " + folder + ": the clinical views are built from the guide's JSON output");
     }
     boolean auto = T(get(cfg, "autoProfiles", true));
     if (auto) {
@@ -94,6 +115,39 @@ public class ClinicalViews {
     meta.put("igUrl", T(cfg.get("igUrl")) ? rstrip(str(cfg.get("igUrl")), "/") + "/" : "");
     meta.put("igVersion", or(pkg.get("version"), get(b.ig, "version", "")));
     return (JsonObject) toJson(dict("models", models, "meta", meta));
+  }
+
+  /**
+   * The files the template's clinical views read, by their path in the site: clinical-views-data/{view id}.js and
+   * all.js, and _data/clinicalviews.json, which names the view shown on each profile's page and lists all the views
+   */
+  public static Map<String, String> siteFiles(JsonObject data) {
+    Map<String, String> files = new LinkedHashMap<>();
+    JsonObject profiles = new JsonObject();
+    JsonArray ids = new JsonArray();
+    for (JsonObject m : data.getJsonObjects("models")) {
+      String id = m.asString("id");
+      JsonObject one = new JsonObject();
+      one.add("models", new JsonArray().add(m));
+      one.add("meta", data.getJsonObject("meta"));
+      files.put("clinical-views-data/" + id + ".js", script(one));
+      ids.add(id);
+      Matcher page = PROFILE_PAGE.matcher(m.has("igPage") ? m.asString("igPage") : "");
+      if (!"use-case".equals(m.asString("kind")) && page.matches() && !profiles.has(page.group(1))) {
+        profiles.add(page.group(1), id);
+      }
+    }
+    files.put("clinical-views-data/all.js", script(data));
+    JsonObject site = new JsonObject();
+    site.add("profiles", profiles);
+    site.add("views", ids);
+    files.put("_data/clinicalviews.json", JsonParser.compose(site, true));
+    return files;
+  }
+
+  private static String script(JsonObject data) {
+    // the data is loaded with a script tag, so a "</script>" in a string must not end it
+    return "window.CV_DATA = " + JsonParser.compose(data, false).replace("<", "\\u003c") + ";\n";
   }
 
   /** Messages about what could not be read or placed, from the last build. */

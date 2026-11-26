@@ -738,7 +738,7 @@ final class Build {
           for (Path d : packageDirs) {
             dirs.add(d.toString());
           }
-          warn("package " + dep + " not found in " + String.join(", ", dirs) + "; its value sets show by name only (add --packages)");
+          warn("package " + dep + " not found in " + String.join(", ", dirs) + "; its value sets show by name only");
           continue;
         }
         if (!dep.equals(deps.get(0))) {
@@ -764,7 +764,7 @@ final class Build {
           }
         }
         for (Object[] x : files) {
-          if (List.of("ValueSet", "CodeSystem", "StructureDefinition").contains(x[0]) && T(x[1]) && x[2] != null) {
+          if (x[0] != null && List.of("ValueSet", "CodeSystem", "StructureDefinition").contains(x[0]) && T(x[1]) && x[2] != null) {
             String url = str(x[1]);
             Path file = p.resolve(str(x[2]));
             pkgs.putIfAbsent(url, file);

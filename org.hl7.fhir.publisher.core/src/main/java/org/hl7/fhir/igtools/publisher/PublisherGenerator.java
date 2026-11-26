@@ -496,6 +496,7 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
     printMemUsage();
 
     fixSearchForm();
+    clearClinicalViews();
     if (pf.clinicalViews) {
       generateClinicalViews();
     }
@@ -1894,7 +1895,7 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
         if (exp.getValueset() != null) {
           // the tx cache holds on to this expansion, so it's rendered from a copy
           ValueSet expansion = exp.getValueset().copy(Base.COPY_ALL);
-          if (pf.savingExpansions) {
+          if (pf.savingExpansions || pf.clinicalViews) {
             this.pf.expansions.add(expansion);
           }
           RenderingContext elrc = lrc.withUniqueLocalPrefix("x").withMode(RenderingContext.ResourceRendererMode.END_USER);
@@ -4480,6 +4481,28 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
   }
 
 
+  /** The temp folder is kept between builds: a view that is no longer built must not be published */
+  private void clearClinicalViews() throws IOException {
+    for (String dir : clinicalViewsFolders()) {
+      if (ManagedFileAccess.file(dir).exists()) {
+        FileUtilities.clearDirectory(dir);
+      }
+    }
+    ManagedFileAccess.file(Utilities.path(pf.tempDir, "_data", "clinicalviews.json")).delete();
+  }
+
+  /** clinical-views-data, and the same in each language's folder, as a multilingual guide's pages load it from beside them */
+  private List<String> clinicalViewsFolders() throws IOException {
+    List<String> dirs = new ArrayList<>();
+    dirs.add(Utilities.path(pf.tempDir, "clinical-views-data"));
+    if (isNewML()) {
+      for (String l : allLangs()) {
+        dirs.add(Utilities.path(pf.tempDir, l, "clinical-views-data"));
+      }
+    }
+    return dirs;
+  }
+
   /** Data for the template's clinical views: clinical-views-data/{id}.js and all.js, and _data/clinicalviews.json */
   private void generateClinicalViews() {
     try {
@@ -4499,53 +4522,34 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
         manifest.add("title", pf.publishedIg.getTitle());
       }
       JsonObject config = pf.clinicalViewsConfig == null ? null : org.hl7.fhir.utilities.json.parser.JsonParser.parseObjectFromFile(pf.clinicalViewsConfig);
-      ClinicalViews cv = new ClinicalViews(ManagedFileAccess.file(pf.tempDir), List.of(ManagedFileAccess.file(pf.pcm.getFolder())), manifest,
+      List<File> packages = new ArrayList<>();
+      packages.add(ManagedFileAccess.file(pf.pcm.getFolder()));
+      if (settings.getPackagesFolder() != null) {
+        packages.add(ManagedFileAccess.file(settings.getPackagesFolder()));
+      }
+      ClinicalViews cv = new ClinicalViews(ManagedFileAccess.file(pf.tempDir), packages, manifest,
         org.hl7.fhir.utilities.json.parser.JsonParser.parseObject(bs.toByteArray()));
-      JsonObject data = cv.build(config);
+      Map<String, String> files = ClinicalViews.siteFiles(cv.build(config));
       for (String w : cv.warnings()) {
         pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.INFORMATIONAL, "clinical-views", w, ValidationMessage.IssueSeverity.INFORMATION));
       }
-      Map<String, String> files = new LinkedHashMap<>();
-      JsonObject pages = new JsonObject();
-      for (JsonObject m : data.getJsonObjects("models")) {
-        // a curated view's id comes from the IG's configuration, and names a file
-        if (!m.asString("id").matches("[A-Za-z0-9][A-Za-z0-9.\\-_]{0,99}")) {
-          pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.INVALID, "clinical-views", "The clinical view id '"+m.asString("id")+"' is not valid: use letters, digits, '.', '-' and '_' only", ValidationMessage.IssueSeverity.ERROR));
-          continue;
-        }
-        JsonObject one = new JsonObject();
-        one.add("models", new JsonArray().add(m));
-        one.add("meta", data.getJsonObject("meta"));
-        files.put(m.asString("id")+".js", clinicalViewData(one));
-        if (("StructureDefinition-"+m.asString("id")+".html").equals(m.asString("igPage"))) {
-          pages.add(m.asString("id"), true);
-        }
-      }
-      files.put("all.js", clinicalViewData(data));
-      // a multilingual guide's pages are in a folder per language, and load the data from beside them
-      List<String> dirs = new ArrayList<>();
-      dirs.add(Utilities.path(pf.tempDir, "clinical-views-data"));
-      if (isNewML()) {
-        for (String l : allLangs()) {
-          dirs.add(Utilities.path(pf.tempDir, l, "clinical-views-data"));
-        }
-      }
-      for (String dir : dirs) {
+      String data = "clinical-views-data/";
+      for (String dir : clinicalViewsFolders()) {
         FileUtilities.createDirectory(dir);
-        FileUtilities.clearDirectory(dir);
         for (Map.Entry<String, String> f : files.entrySet()) {
-          FileUtilities.stringToFile(f.getValue(), Utilities.path(dir, f.getKey()));
+          if (f.getKey().startsWith(data)) {
+            FileUtilities.stringToFile(f.getValue(), Utilities.path(dir, f.getKey().substring(data.length())));
+          }
         }
       }
-      FileUtilities.stringToFile(org.hl7.fhir.utilities.json.parser.JsonParser.compose(pages, true), Utilities.path(pf.tempDir, "_data", "clinicalviews.json"));
+      for (Map.Entry<String, String> f : files.entrySet()) {
+        if (!f.getKey().startsWith(data)) {
+          FileUtilities.stringToFile(f.getValue(), Utilities.path(pf.tempDir, f.getKey()));
+        }
+      }
     } catch (Exception e) {
       pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.EXCEPTION, "clinical-views", "Unable to generate the clinical views: "+e.getMessage(), ValidationMessage.IssueSeverity.ERROR));
     }
-  }
-
-  private String clinicalViewData(JsonObject data) {
-    // the data is loaded with a script tag, so a "</script>" in a string must not end it
-    return "window.CV_DATA = "+org.hl7.fhir.utilities.json.parser.JsonParser.compose(data, false).replace("<", "\\u003c")+";\n";
   }
 
   private void fixSearchForm() throws IOException {

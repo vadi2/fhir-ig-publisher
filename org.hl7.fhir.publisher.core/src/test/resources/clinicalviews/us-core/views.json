@@ -1,0 +1,15 @@
+{
+  "guideName": "US Core test guide",
+  "views": [
+    {
+      "id": "patient-demographics",
+      "title": "Patient demographics",
+      "profile": "us-core-patient",
+      "sections": [
+        {"label": "Race and ethnicity", "include": ["Patient.extension:race", "Patient.extension:ethnicity", "Patient.extension:tribalAffiliation"]},
+        {"label": "Sex and gender", "include": ["Patient.gender", "Patient.extension:birthsex", "Patient.extension:genderIdentity"]},
+        {"label": "Language", "include": ["Patient.language", "Patient.communication"]}
+      ]
+    }
+  ]
+}

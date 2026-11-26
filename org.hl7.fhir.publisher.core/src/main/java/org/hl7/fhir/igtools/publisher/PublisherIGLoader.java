@@ -993,8 +993,9 @@ public class PublisherIGLoader extends PublisherBase {
           break;
         case "path-clinical-views":
           pf.clinicalViewsConfig = Utilities.path(pf.rootDir, p.getValue());
-          if (!isInside(pf.rootDir, pf.clinicalViewsConfig)) {
-            throw new IOException("The clinical views configuration "+pf.clinicalViewsConfig+" must be inside the IG's folder ("+pf.rootDir+")");
+          // a watch build rebuilds when a file in input changes
+          if (!isInside(Utilities.path(pf.rootDir, "input"), pf.clinicalViewsConfig)) {
+            throw new IOException("The clinical views configuration "+pf.clinicalViewsConfig+" must be inside the IG's input folder ("+Utilities.path(pf.rootDir, "input")+")");
           }
           pf.clinicalViews = true;
           break;

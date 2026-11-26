@@ -1,0 +1,6 @@
+package example.missing (any version) not found in <packages>; its value sets show by name only
+patient-demographics: Patient.identifier is not placed in any section; added to 'Other'
+patient-demographics: Patient.name is not placed in any section; added to 'Other'
+patient-demographics: Patient.telecom is not placed in any section; added to 'Other'
+patient-demographics: Patient.birthDate is not placed in any section; added to 'Other'
+patient-demographics: Patient.address is not placed in any section; added to 'Other'
