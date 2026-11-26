@@ -52,6 +52,11 @@ final class Fhir {
   static final Map<String, String> SYSTEM_NAMES = map("http://loinc.org", "LOINC", "http://snomed.info/sct", "SNOMED CT", "http://unitsofmeasure.org", "UCUM");
   static final List<String> STRICT = List.of("required", "extensible", "preferred", "example");
   static final String CYRILLIC = "[\u0400-\u04ff]";
+  static final Set<String> CYRILLIC_LANGS = Set.of("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn");
+  static final String TRANSLATION = "http://hl7.org/fhir/StructureDefinition/translation";
+  // the language the views are written in, and the guide's own language; resources are translated on load when they differ
+  static final ThreadLocal<String> LANG = ThreadLocal.withInitial(() -> "en");
+  static final ThreadLocal<String> DEFAULT_LANG = ThreadLocal.withInitial(() -> "en");
   static final List<String> PART_ORDER = List.of("type", "system", "code", "value", "contentType", "currency", "use");
   static final Map<String, List<String>> FIXED_PARTS = Map.of("Identifier", List.of("type", "use"), "ContactPoint", List.of("system", "use"),
     "Attachment", List.of("contentType"));
@@ -415,36 +420,153 @@ final class Fhir {
 
   // ---------- after the Profile class in generate.py ----------
 
-  static Object enDisplay(Object c, Object res) {
-    if (!head(str(or(get(res, "language"), "en")), 2).equals("en")) {
-      for (Object x : list(c, "designation")) {
-        if (head(str(or(get(x, "language"), "")), 2).equals("en") && T(get(x, "value"))) {
-          Object d = get(x, "value");
-          if (T(d)) {
-            return d;
+  static boolean sameLang(Object a, Object b) {
+    return primary(a).equals(primary(b));
+  }
+
+  private static String primary(Object lang) {
+    String s = lang instanceof String x && !x.isEmpty() ? x : "en";
+    int i = s.indexOf('-');
+    return (i < 0 ? s : s.substring(0, i)).toLowerCase(java.util.Locale.ROOT);
+  }
+
+  /** The text of a translation extension on a primitive's _field in the views' language: the exact tag first, then the bare language. */
+  static String translation(Object v) {
+    Map<String, String> found = new LinkedHashMap<>();
+    if (v instanceof Map) {
+      for (Object ext : list(v, "extension")) {
+        if (ext instanceof Map && TRANSLATION.equals(get(ext, "url"))) {
+          Map<Object, Object> parts = new HashMap<>();
+          for (Object x : list(ext, "extension")) {
+            if (x instanceof Map) {
+              parts.put(get(x, "url"), x);
+            }
           }
-          break;
+          Object code = get(parts.get("lang"), "valueCode");
+          Object text = or(get(parts.get("content"), "valueString"), get(parts.get("content"), "valueMarkdown"));
+          if (code instanceof String c && text instanceof String t && !t.strip().isEmpty()) {
+            found.putIfAbsent(c.toLowerCase(java.util.Locale.ROOT), t);
+          }
         }
+      }
+    }
+    String exact = found.get(LANG.get().toLowerCase(java.util.Locale.ROOT));
+    if (exact != null) {
+      return exact;
+    }
+    for (Map.Entry<String, String> e : found.entrySet()) {
+      if (sameLang(e.getKey(), LANG.get())) {
+        return e.getValue();
+      }
+    }
+    return null;
+  }
+
+  /** A concept's designation in the views' language. */
+  static Object designated(Object c) {
+    for (Object x : asList(get(c, "designation"))) {
+      if (x instanceof Map && get(x, "language") instanceof String l && !l.isEmpty() && sameLang(l, LANG.get())
+        && get(x, "value") instanceof String v && !v.isEmpty()) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  /** Puts the translations of a resource's text into the views' language in place of the text. */
+  static void localise(Object v) {
+    if (v instanceof List<?> l) {
+      for (Object x : l) {
+        localise(x);
+      }
+    } else if (v instanceof Map) {
+      Map<String, Object> m = M(v);
+      for (String k : new ArrayList<>(m.keySet())) {
+        if (!k.startsWith("_") || !m.containsKey(k.substring(1))) {
+          continue;
+        }
+        Object base = m.get(k.substring(1)), ext = m.get(k);
+        if (base instanceof String b && translation(ext) != null) {
+          String tr = translation(ext);
+          m.put(k.substring(1), tr);
+          // a translated short name of an element stands in for the English label made from its path
+          if (k.equals("_short") && m.containsKey("path") && !m.containsKey("label") && !tr.equals(b) && tr.length() <= 60 && !tr.contains(" | ")) {
+            m.put("label", tr);
+          }
+        } else if (base instanceof List && ext instanceof List<?> el) {
+          List<Object> bl = L(base);
+          for (int i = 0; i < Math.min(bl.size(), el.size()); i++) {
+            if (bl.get(i) instanceof String && translation(el.get(i)) != null) {
+              bl.set(i, translation(el.get(i)));
+            }
+          }
+        }
+      }
+      for (Map.Entry<String, Object> e : m.entrySet()) {
+        if (!e.getKey().startsWith("_")) {
+          localise(e.getValue());
+        }
+      }
+    }
+  }
+
+  /** Whether text is in Cyrillic while the views' language is not written in it. */
+  static boolean foreignScript(String text) {
+    return search(CYRILLIC, text) && !CYRILLIC_LANGS.contains(primary(LANG.get()));
+  }
+
+  /** Configuration with text given per language, {"en": "...", "sv": "..."}, reduced to the views' language. */
+  static Object inLanguage(Object v, List<String> langs) {
+    if (v instanceof List<?> l) {
+      List<Object> out = new ArrayList<>();
+      for (Object x : l) {
+        out.add(inLanguage(x, langs));
+      }
+      return out;
+    }
+    if (v instanceof Map) {
+      Map<String, Object> m = M(v);
+      boolean perLang = !m.isEmpty();
+      for (Map.Entry<String, Object> e : m.entrySet()) {
+        if (!(e.getValue() instanceof String) || !(langs.contains(e.getKey()) || e.getKey().equals("en"))) {
+          perLang = false;
+        }
+      }
+      if (perLang) {
+        if (T(m.get(LANG.get()))) {
+          return m.get(LANG.get());
+        }
+        for (Map.Entry<String, Object> e : m.entrySet()) {
+          if (sameLang(e.getKey(), LANG.get()) && T(e.getValue())) {
+            return e.getValue();
+          }
+        }
+        return T(m.get(langs.get(0))) ? m.get(langs.get(0)) : m.values().iterator().next();
+      }
+      Map<String, Object> out = new LinkedHashMap<>();
+      for (Map.Entry<String, Object> e : m.entrySet()) {
+        out.put(e.getKey(), inLanguage(e.getValue(), langs));
+      }
+      return out;
+    }
+    return v;
+  }
+
+  /** Display of a concept in the views' language: the base display when the resource is in it, else a designation in it. */
+  static Object langDisplay(Object c, Object res) {
+    if (!sameLang(or(get(res, "language"), "en"), LANG.get())) {
+      Object d = designated(c);
+      if (T(d)) {
+        return d;
       }
     }
     return get(c, "display");
   }
 
-  static Object enText(Object r, String key) {
-    Object under = get(r, "_" + key);
-    if (under instanceof Map) {
-      for (Object ext : list(or(under, new LinkedHashMap<>()), "extension")) {
-        Map<Object, Object> parts = new HashMap<>();
-        for (Object x : list(ext, "extension")) {
-          parts.put(get(x, "url"), x);
-        }
-        if (str(get(ext, "url", "")).endsWith("/translation")
-          && str(get(or(parts.get("lang"), new LinkedHashMap<>()), "valueCode", "")).startsWith("en")) {
-          return or(get(or(parts.get("content"), new LinkedHashMap<>()), "valueString"), get(r, key));
-        }
-      }
-    }
-    return get(r, key);
+  /** r[key], or its translation when the resource is written in another language than the views'. */
+  static Object langText(Object r, String key) {
+    String t = translation(get(r, "_" + key));
+    return t != null ? t : get(r, key);
   }
 
   interface NodeFn {
@@ -520,7 +642,7 @@ final class Fhir {
 
   static String ownDisplay(Map<String, Object> c, Object lang) {
     Object d = c.get("display");
-    return d instanceof String && str(or(lang, "en")).startsWith("en") && !search(CYRILLIC, (String) d) ? (String) d : null;
+    return d instanceof String && sameLang(or(lang, "en"), LANG.get()) && !foreignScript((String) d) ? (String) d : null;
   }
 
   static List<Map<String, Object>> allCodings(Object v) {
@@ -867,7 +989,7 @@ final class Fhir {
     }
     if (m.containsKey("coding") || (m.get("text") instanceof String && m.size() <= 2 && !asNeeded)) {
       if (T(m.get("text"))) {
-        return s(enText(m, "text"));
+        return s(langText(m, "text"));
       }
       Object c = null;
       for (Object x : list(m, "coding")) {

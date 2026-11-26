@@ -356,7 +356,7 @@ final class Profile {
           Object t = null;
           for (String k : List.of("text", "name", "title", "display")) {
             if (get(v, k) instanceof String) {
-              t = enText(v, k);
+              t = langText(v, k);
               break;
             }
           }
@@ -802,7 +802,7 @@ final class Profile {
     Object def = e.get("definition");
     Object desc = descs.get(eid);
     if (!T(desc)) {
-      boolean useDef = T(def) && (shortS.contains(" | ") || (search(CYRILLIC, shortS) && !search(CYRILLIC, str(def))));
+      boolean useDef = T(def) && (shortS.contains(" | ") || (foreignScript(shortS) && !foreignScript(str(def))));
       desc = plain(useDef ? firstSentence(str(def)) : shortO);
     }
     Map<String, Object> n = dict("label", label, "type", typ, "card", str(get(e, "min", 0L)) + ".." + str(get(e, "max", "*")), "path", eid, "desc", desc);
@@ -1706,9 +1706,10 @@ final class Profile {
       Object code = c.get("code");
       boolean ours = c.get("display") == null;
       if (!ours) {
-        ours = T(b.display(sy, code)) && b.hasEn(sy, code);
+        ours = T(b.display(sy, code)) && b.hasLang(sy, code);
       }
-      contains.add(with(c, "display", ours ? b.display(sy, code) : c.get("display")));
+      Object own = !LANG.get().equals(DEFAULT_LANG.get()) ? designated(c) : null;
+      contains.add(with(c, "display", T(own) ? own : ours ? b.display(sy, code) : c.get("display")));
     }
     Object t0 = get(get(v0, "expansion", new LinkedHashMap<>()), "total");
     long total = T(t0) ? (long) num(t0) : contains.size();
@@ -1932,7 +1933,7 @@ final class Profile {
       if (ok) {
         List<Object> nv = new ArrayList<>();
         for (Object x : parents) {
-          nv.add(enText(x, key));
+          nv.add(langText(x, key));
         }
         vals = nv;
       }

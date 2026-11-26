@@ -53,9 +53,35 @@ public class ClinicalViews {
     this.expansions = expansions == null ? null : M(fromJson(expansions));
   }
 
-  /** The models and meta of every view: {"models":[...],"meta":{...}}. */
+  /** The models and meta of every view in English: {"models":[...],"meta":{...}}. */
   public JsonObject build(JsonObject config) {
-    Map<String, Object> cfg = config == null ? new LinkedHashMap<>() : M(fromJson(config));
+    return build(config, List.of("en"), "en");
+  }
+
+  /**
+   * The models and meta of every view in one language
+   *
+   * @param langs the guide's languages, its own first; text the configuration gives per language is picked from these
+   * @param lang the language to write the views in; the guide's text is translated into it where the resources carry translations
+   */
+  public JsonObject build(JsonObject config, List<String> langs, String lang) {
+    String was = LANG.get(), wasDefault = DEFAULT_LANG.get();
+    LANG.set(lang);
+    DEFAULT_LANG.set(langs.get(0));
+    try {
+      return buildIn(config, langs);
+    } finally {
+      LANG.set(was);
+      DEFAULT_LANG.set(wasDefault);
+    }
+  }
+
+  private JsonObject buildIn(JsonObject config, List<String> langs) {
+    Map<String, Object> raw = config == null ? new LinkedHashMap<>() : M(fromJson(config));
+    Map<String, Object> cfg = new LinkedHashMap<>();
+    for (Map.Entry<String, Object> e : raw.entrySet()) {
+      cfg.put(e.getKey(), e.getKey().equals("strings") ? e.getValue() : inLanguage(e.getValue(), langs));
+    }
     Build b = new Build(folder, str(get(cfg, "titlePrefix", "")), packageDirs, manifest, expansions, warnings);
     List<Map<String, Object>> views = new ArrayList<>();
     java.util.Set<String> ids = new java.util.HashSet<>();
@@ -108,12 +134,16 @@ public class ClinicalViews {
     Map<String, Object> pkg = b.pkg;
     Object guide = or(cfg.get("guideName"), b.ig.get("title"), b.ig.get("name"), pkg.get("title"), get(pkg, "name", "this guide"));
     Map<String, Object> meta = new LinkedHashMap<>();
-    meta.put("title", T(cfg.get("title")) ? cfg.get("title") : str(guide) + " clinical views");
+    meta.put("title", T(cfg.get("title")) ? cfg.get("title") : sameLang(LANG.get(), "en") ? str(guide) + " clinical views" : "");
     meta.put("intro", get(cfg, "intro", ""));
     meta.put("guideName", guide);
     meta.put("languages", get(cfg, "languages", new ArrayList<>()));
     meta.put("igUrl", T(cfg.get("igUrl")) ? rstrip(str(cfg.get("igUrl")), "/") + "/" : "");
     meta.put("igVersion", or(pkg.get("version"), get(b.ig, "version", "")));
+    meta.put("lang", LANG.get());
+    if (T(cfg.get("strings"))) {
+      meta.put("strings", cfg.get("strings"));
+    }
     return (JsonObject) toJson(dict("models", models, "meta", meta));
   }
 
@@ -593,18 +623,20 @@ public class ClinicalViews {
     return hit;
   }
 
-  /** --output-dir DIR [--config FILE] [--packages DIR]... -o out.json */
+  /** --output-dir DIR [--config FILE] [--packages DIR]... [--lang en,sv] -o out.json */
   public static void main(String[] args) throws Exception {
     String outputDir = "output";
     String config = null;
     String out = null;
     List<File> packages = new ArrayList<>();
+    List<String> langs = List.of("en");
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--output-dir" -> outputDir = args[++i];
         case "--config" -> config = args[++i];
         case "--packages" -> packages.add(new File(args[++i]));
         case "-o", "--out" -> out = args[++i];
+        case "--lang" -> langs = List.of(args[++i].split(","));
         default -> throw new IllegalArgumentException("unknown argument " + args[i]);
       }
     }
@@ -623,7 +655,8 @@ public class ClinicalViews {
     JsonObject expansions = Files.exists(exp) ? JsonParser.parseObject(Files.readString(exp, StandardCharsets.UTF_8), false, true) : null;
     JsonObject cfg = config == null ? null : JsonParser.parseObject(Files.readString(Path.of(config), StandardCharsets.UTF_8), false, true);
     ClinicalViews cv = new ClinicalViews(dir.toFile(), packages, manifest, expansions);
-    String json = JsonParser.compose(cv.build(cfg), true);
+    // the last of --lang en,sv is written, the first being the guide's own
+    String json = JsonParser.compose(cv.build(cfg, langs, langs.get(langs.size() - 1)), true);
     for (String w : cv.warnings()) {
       System.err.println("warning: " + w);
     }

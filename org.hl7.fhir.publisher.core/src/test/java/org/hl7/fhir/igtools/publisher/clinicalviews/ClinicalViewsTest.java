@@ -51,6 +51,27 @@ class ClinicalViewsTest {
     assertEquals(Files.readAllLines(dir.resolve("expected-" + mode + "-warnings.txt"), StandardCharsets.UTF_8), warnings);
   }
 
+  // Translation extensions on the fixture's heart rate profile replace its title, labels and descriptions
+  @Test
+  void buildsTheViewsInAnotherLanguage() throws IOException, URISyntaxException {
+    Path dir = Path.of(getClass().getResource("/clinicalviews").toURI());
+    Path ig = dir.resolve("ig");
+    JsonObject manifest = JsonParser.parseObject(Files.readString(ig.resolve("package.manifest.json")));
+    JsonObject expansions = JsonParser.parseObject(Files.readString(ig.resolve("expansions.json")));
+
+    ClinicalViews cv = new ClinicalViews(ig.toFile(), List.<File>of(packages.toFile()), manifest, expansions);
+    JsonObject data = cv.build(null, List.of("en", "sv"), "sv");
+
+    JsonObject expected = JsonParser.parseObject(Files.readString(dir.resolve("expected-auto-sv.json"), StandardCharsets.UTF_8));
+    assertEquals(canonical(expected), canonical(data));
+    List<String> warnings = new ArrayList<>();
+    for (String w : cv.warnings()) {
+      warnings.add(w.replace(packages.toString(), "<packages>"));
+    }
+    assertEquals(Files.readAllLines(dir.resolve("expected-auto-sv-warnings.txt"), StandardCharsets.UTF_8), warnings);
+    assertEquals("en", cv.build(null).getJsonObject("meta").asString("lang"));
+  }
+
   // "1.x" picks 1.10.0, the missing 4.0.1 core falls back to 4.0.10, and filter-based value sets are expanded
   @Test
   void matchesTheReferenceImplementationWithDependencyPackages() throws IOException, URISyntaxException {

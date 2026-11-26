@@ -41,7 +41,7 @@ final class Build {
   final Map<String, Object> sdCache = new HashMap<>();
   final Map<Object, Map<Object, Object>> csCache = new HashMap<>();
   final Map<Object, Integer> completeCache = new HashMap<>();
-  final Map<Object, Set<Object>> enCache = new HashMap<>();
+  final Map<Object, Set<Object>> langCache = new HashMap<>();
   final Map<Object, Object> reqfixedCache = new HashMap<>();
   final Map<K, String> describeCache = new HashMap<>();
   final Map<Id, Object> copies = new HashMap<>();
@@ -136,6 +136,10 @@ final class Build {
       Map<String, Object> vs = M(load(f));
       localVs.put(vs.get("url"), vs.get("id"));
     }
+    if (expansionBundle != null && !LANG.get().equals(DEFAULT_LANG.get())) {
+      expansionBundle = M(deepCopy(expansionBundle));
+      localise(expansionBundle);
+    }
     if (expansionBundle != null) {
       for (Object entry : list(expansionBundle, "entry")) {
         Map<String, Object> vs = getm(entry, "resource");
@@ -146,16 +150,20 @@ final class Build {
             break;
           }
         }
-        int rank = lang == null ? 1 : eq(lang, "en") ? 0 : 2;
+        boolean here = T(lang) && sameLang(lang, LANG.get());
+        int rank = here ? 0 : lang == null ? 1 : 2;
         for (Map<String, Object> c : flattenContains(list(get(vs, "expansion", new LinkedHashMap<>()), "contains"))) {
           K key = new K(c.get("system"), c.get("code"));
-          if (T(c.get("display")) && !eq(c.get("display"), c.get("code")) && rank < knownRank.getOrDefault(key, 3)) {
-            known.put(key, c.get("display"));
-            knownRank.put(key, rank);
+          Object d = !here && !LANG.get().equals(DEFAULT_LANG.get()) ? designated(c) : null;
+          d = T(d) ? d : c.get("display");
+          int r = eq(d, c.get("display")) ? rank : 0;
+          if (T(d) && !eq(d, c.get("code")) && r < knownRank.getOrDefault(key, 3)) {
+            known.put(key, d);
+            knownRank.put(key, r);
           }
         }
         Object url = vs.get("url");
-        if (!expansions.containsKey(url) || eq(lang, "en")) {
+        if (!expansions.containsKey(url) || here) {
           expansions.put(url, vs);
         }
       }
@@ -220,6 +228,10 @@ final class Build {
     Object r = parsed.get(f);
     if (r == null) {
       r = parse(readText(f), f.toString());
+      if (!LANG.get().equals(DEFAULT_LANG.get()) && r instanceof Map && T(get(r, "resourceType"))
+        && !sameLang(or(get(r, "language"), DEFAULT_LANG.get()), LANG.get())) {
+        localise(r);
+      }
       parsed.put(f, r);
     }
     return deepCopy(r);
@@ -589,7 +601,7 @@ final class Build {
         }
       }
     }
-    Object name = enText(r, "name");
+    Object name = langText(r, "name");
     if (name == null && r.get("deviceName") instanceof List) {
       for (Object d : L(r.get("deviceName"))) {
         if (d instanceof Map && get(d, "name") instanceof String) {
@@ -606,7 +618,7 @@ final class Build {
       }
     }
     if (r.get("title") instanceof String) {
-      return s(enText(r, "title"));
+      return s(langText(r, "title"));
     }
     if (name instanceof String) {
       return (String) name;
@@ -790,7 +802,7 @@ final class Build {
         for (Path f : glob(out, "CodeSystem-*.json")) {
           Map<String, Object> cs = M(load(f));
           if (eq(cs.get("content"), "supplement") && cs.get("supplements") instanceof String) {
-            if (str(get(cs, "language", "en")).startsWith("en")) {
+            if (sameLang(get(cs, "language", "en"), LANG.get())) {
               supplements.computeIfAbsent(split((String) cs.get("supplements"), "|").get(0), k -> new ArrayList<>()).add(cs);
             }
           } else {
@@ -810,7 +822,7 @@ final class Build {
         m = new LinkedHashMap<>();
         for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
           if (c.containsKey("code")) {
-            m.put(c.get("code"), enDisplay(c, cs));
+            m.put(c.get("code"), langDisplay(c, cs));
           }
         }
         csCache.put(system, m);
@@ -823,23 +835,23 @@ final class Build {
           }
           completeCache.put(system, n);
         }
-        if (!head(str(or(cs.get("language"), "en")), 2).equals("en")) {
+        if (!sameLang(or(cs.get("language"), "en"), LANG.get())) {
           Set<Object> en = new HashSet<>();
           for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
-            if (c.containsKey("code") && !eq(enDisplay(c, cs), c.get("display"))) {
+            if (c.containsKey("code") && !eq(langDisplay(c, cs), c.get("display"))) {
               en.add(c.get("code"));
             }
           }
-          enCache.put(system, en);
+          langCache.put(system, en);
         }
         if (!localCs.containsKey(system)) {
           for (Path other : pkgCopies.getOrDefault(system, List.of())) {
             if (!other.equals(f)) {
               Map<String, Object> oc = M(load(other));
-              if (head(str(or(oc.get("language"), "en")), 2).equals("en")) {
+              if (sameLang(or(oc.get("language"), "en"), LANG.get())) {
                 for (Map<String, Object> c : flattenConcepts(get(oc, "concept", new ArrayList<>()))) {
                   if (c.containsKey("code")) {
-                    m.putIfAbsent(c.get("code"), enDisplay(c, oc));
+                    m.putIfAbsent(c.get("code"), langDisplay(c, oc));
                   }
                 }
               }
@@ -851,7 +863,7 @@ final class Build {
         m = new LinkedHashMap<>();
         for (Object i : list(get(vs, "compose", new LinkedHashMap<>()), "include")) {
           for (Object c : list(i, "concept")) {
-            m.put(get(c, "code"), enDisplay(c, vs));
+            m.put(get(c, "code"), langDisplay(c, vs));
           }
         }
         csCache.put(system, m);
@@ -868,14 +880,14 @@ final class Build {
       exampleFor("");
     }
     K key = new K(system, code);
-    if (knownRank.getOrDefault(key, 3) <= 1 && !hasEn(system, code)) {
+    if (knownRank.getOrDefault(key, 3) <= 1 && !hasLang(system, code)) {
       return known.get(key);
     }
     return or(csCache.get(system).get(code), known.get(key), seen.get(key));
   }
 
-  boolean hasEn(Object system, Object code) {
-    Set<Object> s = enCache.get(system);
+  boolean hasLang(Object system, Object code) {
+    Set<Object> s = langCache.get(system);
     return s != null && s.contains(code);
   }
 
@@ -1140,7 +1152,7 @@ final class Build {
         K key = new K(inc.get("system"), c.get("code"));
         boolean abstr = unusable(full);
         Object ord = ordinal(c) != null ? ordinal(c) : ordinal(full);
-        Object display = or(knownRank.getOrDefault(key, 3) <= 1 ? known.get(key) : false, enDisplay(c, vs), enDisplay(full, cs), known.get(key));
+        Object display = or(knownRank.getOrDefault(key, 3) <= 1 ? known.get(key) : false, langDisplay(c, vs), langDisplay(full, cs), known.get(key));
         contains.add(dict("code", c.get("code"), "system", inc.get("system"), "abstract", abstr, "ordinal", ord, "display", display));
       }
     }

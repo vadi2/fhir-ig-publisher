@@ -4529,16 +4529,29 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
       }
       ClinicalViews cv = new ClinicalViews(ManagedFileAccess.file(pf.tempDir), packages, manifest,
         org.hl7.fhir.utilities.json.parser.JsonParser.parseObject(bs.toByteArray()));
-      Map<String, String> files = ClinicalViews.siteFiles(cv.build(config));
-      for (String w : cv.warnings()) {
+      // each language's pages get the views in that language; the guide's own language also goes in the root folder
+      List<String> langs = isNewML() ? allLangs() : List.of(pf.defaultTranslationLang == null ? "en" : pf.defaultTranslationLang);
+      Map<String, Map<String, String>> byLang = new LinkedHashMap<>();
+      for (String l : langs) {
+        byLang.put(l, ClinicalViews.siteFiles(cv.build(config, langs, l)));
+      }
+      for (String w : new LinkedHashSet<>(cv.warnings())) {
         pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.INFORMATIONAL, "clinical-views", w, ValidationMessage.IssueSeverity.INFORMATION));
       }
+      Map<String, String> files = byLang.get(langs.get(0));
       String data = "clinical-views-data/";
-      for (String dir : clinicalViewsFolders()) {
-        FileUtilities.createDirectory(dir);
-        for (Map.Entry<String, String> f : files.entrySet()) {
+      Map<String, Map<String, String>> folders = new LinkedHashMap<>();
+      folders.put(Utilities.path(pf.tempDir, "clinical-views-data"), files);
+      if (isNewML()) {
+        for (String l : langs) {
+          folders.put(Utilities.path(pf.tempDir, l, "clinical-views-data"), byLang.get(l));
+        }
+      }
+      for (Map.Entry<String, Map<String, String>> dir : folders.entrySet()) {
+        FileUtilities.createDirectory(dir.getKey());
+        for (Map.Entry<String, String> f : dir.getValue().entrySet()) {
           if (f.getKey().startsWith(data)) {
-            FileUtilities.stringToFile(f.getValue(), Utilities.path(dir, f.getKey().substring(data.length())));
+            FileUtilities.stringToFile(f.getValue(), Utilities.path(dir.getKey(), f.getKey().substring(data.length())));
           }
         }
       }
