@@ -1,0 +1,1156 @@
+package org.hl7.fhir.igtools.publisher.clinicalviews;
+
+import static org.hl7.fhir.igtools.publisher.clinicalviews.Fhir.*;
+import static org.hl7.fhir.igtools.publisher.clinicalviews.Py.*;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import org.hl7.fhir.exceptions.FHIRException;
+import org.hl7.fhir.utilities.json.parser.JsonParser;
+
+/** The Build class of generate.py: the IG's resources, its packages, and lookups across them. */
+@SuppressWarnings("unchecked")
+final class Build {
+
+  final Map<String, Object> NO_BUNDLE = Collections.unmodifiableMap(new LinkedHashMap<>());
+
+  final Path out;
+  final List<Path> packageDirs;
+  final String prefix;
+  final List<String> warnings;
+
+  final Map<Object, Map<String, Object>> sds = new LinkedHashMap<>();
+  final Map<Object, Map<String, Object>> byUrl = new LinkedHashMap<>();
+  final Map<String, Object> sdCache = new HashMap<>();
+  final Map<Object, Map<Object, Object>> csCache = new HashMap<>();
+  final Map<Object, Integer> completeCache = new HashMap<>();
+  final Map<Object, Set<Object>> enCache = new HashMap<>();
+  final Map<Object, Object> reqfixedCache = new HashMap<>();
+  final Map<K, String> describeCache = new HashMap<>();
+  final Map<Id, Object> copies = new HashMap<>();
+  private final Set<Id> describing = new LinkedHashSet<>();
+
+  final Map<String, Object> ig;
+  final Map<String, Object> pkg;
+  final Map<Object, Object> localVs = new LinkedHashMap<>();
+  final Map<Object, Map<String, Object>> expansions = new LinkedHashMap<>();
+  final Map<K, Object> known = new HashMap<>();
+  final Map<K, Integer> knownRank = new HashMap<>();
+  final Map<K, Object> seen = new HashMap<>();
+
+  private Map<String, Path> pkgs;
+  private Map<Path, Map<String, Path>> inPkg;
+  private Map<String, List<Path>> pkgCopies;
+  private Map<String, Path> own;
+  private Path corePkg;
+  private final List<Path> depPkgs = new ArrayList<>();
+  private Map<String, Path> depExamples;
+  private final Map<Path, Object[]> internals = new HashMap<>();
+
+  private Map<String, Object[]> examples;
+  private Map<String, List<Object[]>> claims;
+  private Map<String, Map<String, Object>> bundled;
+  private Map<String, List<Object[]>> bundleOf;
+  private Map<String, String> bundlePage;
+  private Map<Id, String> fullPage;
+
+  private Map<Object, String> canon;
+  private Map<Object, Path> localCs;
+  private Map<String, List<Map<String, Object>>> supplements;
+  private Map<String, Object> addressVs;
+  private Set<K> coreKeys;
+  private final Map<String, Set<K>> releaseKeys = new HashMap<>();
+
+  private final Map<Path, Object> parsed = new HashMap<>();
+
+  Build(Path out, String prefix, List<Path> packageDirs, Map<String, Object> manifest, Map<String, Object> expansionBundle, List<String> warnings) {
+    this.out = out;
+    this.prefix = prefix == null ? "" : prefix;
+    this.packageDirs = packageDirs;
+    this.warnings = warnings;
+    List<Map<String, Object>> igs = new ArrayList<>();
+    for (Path f : glob(out, "ImplementationGuide-*.json")) {
+      igs.add(M(load(f)));
+    }
+    this.pkg = manifest == null ? new LinkedHashMap<>() : manifest;
+    String name = str(or(pkg.get("name"), ""));
+    String base = sub("\\.r\\d+b?$", "", name);
+    List<Map<String, Object>> mine = new ArrayList<>();
+    for (Map<String, Object> g : igs) {
+      if (eq(get(g, "packageId"), name)) {
+        mine.add(g);
+      }
+    }
+    if (mine.isEmpty()) {
+      for (Map<String, Object> g : igs) {
+        if (!base.isEmpty() && str(get(g, "packageId", "")).startsWith(base)) {
+          mine.add(g);
+        }
+      }
+    }
+    if (mine.isEmpty()) {
+      for (Map<String, Object> g : igs) {
+        if (!T(pkg) || (igs.size() == 1 && !has(g, "packageId"))) {
+          mine.add(g);
+        }
+      }
+    }
+    this.ig = mine.isEmpty() || mine.get(0) == null ? new LinkedHashMap<>() : mine.get(0);
+    for (Path f : glob(out, "StructureDefinition-*.json")) {
+      Map<String, Object> sd = M(load(f));
+      if (sd == null || !eq(sd.get("resourceType"), "StructureDefinition")) {
+        continue;
+      }
+      normalize(sd);
+      boolean noIds = false;
+      for (Map<String, Object> e : elements(sd, "snapshot")) {
+        if (!e.containsKey("id")) {
+          noIds = true;
+        }
+      }
+      if (noIds) {
+        warn("skipped " + f.getFileName() + ": its elements have no ids (FHIR DSTU2 or older)");
+        continue;
+      }
+      sds.put(sd.get("id"), sd);
+      byUrl.put(sd.get("url"), sd);
+    }
+    for (Path f : glob(out, "ValueSet-*.json")) {
+      Map<String, Object> vs = M(load(f));
+      localVs.put(vs.get("url"), vs.get("id"));
+    }
+    if (expansionBundle != null) {
+      for (Object entry : list(expansionBundle, "entry")) {
+        Map<String, Object> vs = getm(entry, "resource");
+        Object lang = null;
+        for (Object p : list(get(vs, "expansion", new LinkedHashMap<>()), "parameter")) {
+          if (eq(get(p, "name"), "displayLanguage")) {
+            lang = or(get(p, "valueCode"), get(p, "valueString"));
+            break;
+          }
+        }
+        int rank = lang == null ? 1 : eq(lang, "en") ? 0 : 2;
+        for (Map<String, Object> c : flattenContains(list(get(vs, "expansion", new LinkedHashMap<>()), "contains"))) {
+          K key = new K(c.get("system"), c.get("code"));
+          if (T(c.get("display")) && !eq(c.get("display"), c.get("code")) && rank < knownRank.getOrDefault(key, 3)) {
+            known.put(key, c.get("display"));
+            knownRank.put(key, rank);
+          }
+        }
+        Object url = vs.get("url");
+        if (!expansions.containsKey(url) || eq(lang, "en")) {
+          expansions.put(url, vs);
+        }
+      }
+    } else {
+      warn(out.resolve("expansions.json") + " missing, coded values will list codes only for value sets that are plain lists from HL7 packages");
+    }
+  }
+
+  void warn(String s) {
+    warnings.add(s);
+  }
+
+  // ---------- files ----------
+
+  /** The files of a folder matching a glob (only * and ? are special), sorted by name. */
+  static List<Path> glob(Path dir, String pattern) {
+    List<Path> out = new ArrayList<>();
+    if (dir == null || !Files.isDirectory(dir)) {
+      return out;
+    }
+    StringBuilder rx = new StringBuilder();
+    for (char c : pattern.toCharArray()) {
+      rx.append(c == '*' ? ".*" : c == '?' ? "." : Pattern.quote(String.valueOf(c)));
+    }
+    Pattern p = Pattern.compile(rx.toString(), Pattern.DOTALL);
+    try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+      for (Path f : ds) {
+        if (p.matcher(f.getFileName().toString()).matches()) {
+          out.add(f);
+        }
+      }
+    } catch (IOException e) {
+      return out;
+    }
+    out.sort((a, b) -> a.getFileName().toString().compareTo(b.getFileName().toString()));
+    return out;
+  }
+
+  static String readText(Path f) {
+    try {
+      byte[] bytes = Files.readAllBytes(f);
+      String s = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+      return s.startsWith("﻿") ? s.substring(1) : s;
+    } catch (CharacterCodingException e) {
+      throw new ValueError(f + " is not UTF-8", e);
+    } catch (IOException e) {
+      throw new FHIRException("cannot read " + f + ": " + e.getMessage(), e);
+    }
+  }
+
+  static Object parse(String text, String where) {
+    try {
+      return fromJson(JsonParser.parse(text, false, true));
+    } catch (Exception e) {
+      throw new ValueError(where + " is not JSON: " + e.getMessage(), e);
+    }
+  }
+
+  /** A fresh copy of a JSON file, as Python's json.loads gives on every call. */
+  Object load(Path f) {
+    Object r = parsed.get(f);
+    if (r == null) {
+      r = parse(readText(f), f.toString());
+      parsed.put(f, r);
+    }
+    return deepCopy(r);
+  }
+
+  static String stem(Path f) {
+    String n = f.getFileName().toString();
+    int i = n.lastIndexOf('.');
+    return i > 0 ? n.substring(0, i) : n;
+  }
+
+  // ---------- lookups ----------
+
+  Map<String, Object> sd(String pid) {
+    if (!sds.containsKey(pid)) {
+      throw new FHIRException("StructureDefinition-" + pid + ".json not found in " + out);
+    }
+    return sds.get(pid);
+  }
+
+  Map<String, Object> findInstance(String ref, Object within) {
+    if (ref.startsWith("urn:")) {
+      return M(bundleFor(within).get(ref));
+    }
+    exampleFor("");
+    ref = sub("/_history/[^/]+$", "", ref);
+    Map<String, Object> home = within != null ? bundleFor(within) : NO_BUNDLE;
+    Object hit = home.get(ref);
+    if (!T(hit)) {
+      hit = null;
+      for (Map.Entry<String, Object> en : home.entrySet()) {
+        if (en.getKey().endsWith("/" + ref)) {
+          hit = en.getValue();
+          break;
+        }
+      }
+    }
+    if (hit != null) {
+      return M(hit);
+    }
+    Path f = out.resolve(ref.replace("/", "-") + ".json");
+    if (fullmatch("[A-Za-z]+/[A-Za-z0-9.-]{1,64}", ref) && Files.exists(f)) {
+      return M(load(f));
+    }
+    Map<String, Object> b = bundled.get(ref);
+    return T(b) ? b : depExample(ref);
+  }
+
+  Map<String, Object> depExample(String ref) {
+    if (depExamples == null) {
+      packages();
+      depExamples = new HashMap<>();
+      for (Path p : depPkgs) {
+        Path idx = p.resolve("example").resolve(".index.json");
+        if (Files.exists(idx)) {
+          for (Object e : list(load(idx), "files")) {
+            if (T(get(e, "resourceType")) && T(get(e, "id")) && T(get(e, "filename"))) {
+              depExamples.putIfAbsent(str(get(e, "resourceType")) + "/" + str(get(e, "id")), p.resolve("example").resolve(str(get(e, "filename"))));
+            }
+          }
+        }
+      }
+    }
+    Path f = depExamples.get(ref);
+    return f != null ? M(load(f)) : null;
+  }
+
+  Map<String, Object> bundleFor(Object r) {
+    exampleFor("");
+    while (copies.containsKey(new Id(r))) {
+      r = copies.get(new Id(r));
+    }
+    List<Object[]> homes = r instanceof Map ? bundleOf.getOrDefault(str(get(r, "resourceType")) + "/" + str(get(r, "id")), List.of()) : List.of();
+    for (Object[] h : homes) {
+      if (h[0] == r) {
+        if (T(h[1])) {
+          return M(h[1]);
+        }
+        break;
+      }
+    }
+    for (Object[] h : homes) {
+      if (eq(h[0], r)) {
+        if (T(h[1])) {
+          return M(h[1]);
+        }
+        break;
+      }
+    }
+    return homes.isEmpty() ? NO_BUNDLE : M(homes.get(0)[1]);
+  }
+
+  Map<String, Object> instance(String ref) {
+    Map<String, Object> r = findInstance(ref, null);
+    if (r == null) {
+      warn("example " + ref + " not found");
+    }
+    return r;
+  }
+
+  Map<String, Object> sdByUrl(Object urlO) {
+    String[] p = partition(str(or(urlO, "")), "|");
+    String url = p[0];
+    String ver = p[2];
+    if (byUrl.containsKey(url) && (ver.isEmpty() || eq(byUrl.get(url).get("version"), ver))) {
+      return byUrl.get(url);
+    }
+    if (!ver.isEmpty() && packages().containsKey(url + "|" + ver)) {
+      url = url + "|" + ver;
+    } else if (byUrl.containsKey(url)) {
+      return byUrl.get(url);
+    }
+    Path f = packages().get(url);
+    if (f != null && !sdCache.containsKey(url)) {
+      Map<String, Object> sd = M(load(f));
+      sdCache.put(url, sd != null && eq(sd.get("resourceType"), "StructureDefinition") ? normalize(sd) : null);
+    }
+    return M(sdCache.get(url));
+  }
+
+  Map<String, Object> baseOf(Map<String, Object> sd) {
+    String url = str(or(sd.get("baseDefinition"), ""));
+    if (url.isEmpty() || url.equals("http://hl7.org/fhir/StructureDefinition/" + str(sd.get("type")))) {
+      return null;
+    }
+    Map<String, Object> base = or(sdByUrl(url), new LinkedHashMap<>());
+    List<String> segs = split(rstrip(url, "/"), "/");
+    Object title = or(base.get("title"), base.get("name"), segs.get(segs.size() - 1));
+    return dict("title", title, "href", webPage(url, base.get("version")));
+  }
+
+  String webPage(Object url, Object version) {
+    Path f = packages().get(url);
+    if (f == null) {
+      return null;
+    }
+    Path dir = f.getParent();
+    if (!internals.containsKey(dir)) {
+      Path spec = dir.resolve("other").resolve("spec.internals");
+      Map<String, Object> sp = Files.exists(spec) ? M(parse(readText(spec), spec.toString())) : new LinkedHashMap<>();
+      Path pj = dir.resolve("package.json");
+      Object web = or(Files.exists(pj) ? get(parse(readText(pj), pj.toString()), "url") : null, get(sp, "webUrl", ""));
+      internals.put(dir, new Object[] {get(sp, "paths", new LinkedHashMap<>()), rstrip(str(web), "/")});
+    }
+    Object[] in = internals.get(dir);
+    Object paths = in[0];
+    String web = (String) in[1];
+    Object page = or(get(paths, str(url)), get(paths, str(url) + "|" + str(version)));
+    return T(page) && T(web) ? web + "/" + str(page) : null;
+  }
+
+  Object systemTitle(Object url) {
+    Map<String, Object> cs = packages().containsKey(url) ? M(load(packages().get(url))) : new LinkedHashMap<>();
+    return or(get(cs, "title"), get(cs, "name"), SYSTEM_NAMES.containsKey(url) ? SYSTEM_NAMES.get(url) : url);
+  }
+
+  String titleFor(String url) {
+    Map<String, Object> sd = sdByUrl(url);
+    if (T(sd)) {
+      return shortTitle(str(or(sd.get("title"), sd.get("name"))));
+    }
+    List<String> segs = split(rstrip(split(url, "|").get(0), "/"), "/");
+    return segs.get(segs.size() - 1);
+  }
+
+  String shortTitle(String title) {
+    return !prefix.isEmpty() && title.startsWith(prefix) ? title.substring(prefix.length()) : title;
+  }
+
+  String examplePage(String ref, Object within) {
+    if (!T(ref)) {
+      return null;
+    }
+    exampleFor("");
+    String name = ref.replace("/", "-");
+    boolean mine = Files.exists(out.resolve(name + ".json"));
+    if (within != null && !(mine && (str(get(within, "resourceType")) + "/" + str(get(within, "id"))).equals(ref))) {
+      Map<String, Object> home = bundleFor(within);
+      for (Object x : home.values()) {
+        if (x instanceof Map && (str(get(x, "resourceType")) + "/" + str(get(x, "id"))).equals(ref)) {
+          return fullPage.get(new Id(home));
+        }
+      }
+    }
+    return mine ? name : bundlePage.get(ref);
+  }
+
+  private void claim(List<Object[]> found) {
+    for (Object[] xs : found) {
+      Map<String, Object> x = M(xs[0]);
+      long size = (Long) xs[1];
+      for (Object profO : list(get(x, "meta", new LinkedHashMap<>()), "profile")) {
+        String prof = split(str(profO), "|").get(0);
+        String ref = str(x.get("resourceType")) + "/" + str(x.get("id"));
+        claims.computeIfAbsent(prof, k -> new ArrayList<>()).add(new Object[] {size, ref});
+        Object[] cur = examples.get(prof);
+        if (size > (cur == null ? 0 : (Long) cur[0])) {
+          examples.put(prof, new Object[] {size, ref});
+        }
+      }
+    }
+  }
+
+  String exampleFor(String url) {
+    if (examples == null) {
+      examples = new HashMap<>();
+      claims = new HashMap<>();
+      bundled = new HashMap<>();
+      bundleOf = new HashMap<>();
+      bundlePage = new HashMap<>();
+      fullPage = new HashMap<>();
+      Map<String, Object[]> best = new LinkedHashMap<>();
+      for (Path f : glob(out, "*-*.json")) {
+        if (CONFORMANCE.contains(split(f.getFileName().toString(), "-").get(0))) {
+          continue;
+        }
+        Object ro;
+        try {
+          ro = load(f);
+        } catch (ValueError e) {
+          continue;
+        }
+        if (!(ro instanceof Map) || !M(ro).containsKey("id")) {
+          continue;
+        }
+        Map<String, Object> r = M(ro);
+        for (Map<String, Object> c : allCodings(r)) {
+          if (T(c.get("display"))) {
+            seen.putIfAbsent(new K(c.get("system"), c.get("code")), c.get("display"));
+          }
+        }
+        long fsize;
+        try {
+          fsize = Files.size(f);
+        } catch (IOException e) {
+          fsize = 0;
+        }
+        List<Object[]> found = new ArrayList<>();
+        found.add(new Object[] {r, fsize});
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (Object e : list(r, "entry")) {
+          if (eq(r.get("resourceType"), "Bundle") && e instanceof Map && get(e, "resource") instanceof Map && has(get(e, "resource"), "id")) {
+            entries.add(M(e));
+          }
+        }
+        Map<String, Object> full = new LinkedHashMap<>();
+        for (Map<String, Object> e : entries) {
+          if (e.get("fullUrl") instanceof String) {
+            full.put((String) e.get("fullUrl"), e.get("resource"));
+          }
+        }
+        for (Map<String, Object> e : entries) {
+          Map<String, Object> x = M(e.get("resource"));
+          String ref = str(x.get("resourceType")) + "/" + str(x.get("id"));
+          bundleOf.computeIfAbsent(ref, k -> new ArrayList<>()).add(new Object[] {x, full});
+          boolean claims = T(get(get(x, "meta", new LinkedHashMap<>()), "profile"));
+          long size = jsonDumpsLen(x);
+          Object[] cur = best.getOrDefault(ref, new Object[] {false, 0L});
+          boolean bigger = claims != (Boolean) cur[0] ? claims : size > (Long) cur[1];
+          if (!Files.exists(out.resolve(ref.replace("/", "-") + ".json")) && bigger) {
+            bundled.put(ref, x);
+            bundlePage.put(ref, stem(f));
+            best.put(ref, new Object[] {claims, size});
+          }
+          fullPage.put(new Id(full), stem(f));
+        }
+        claim(found);
+      }
+      List<Object[]> fromBundles = new ArrayList<>();
+      for (Map.Entry<String, Object[]> en : best.entrySet()) {
+        fromBundles.add(new Object[] {bundled.get(en.getKey()), en.getValue()[1]});
+      }
+      claim(fromBundles);
+    }
+    Object[] e = examples.get(url);
+    return e == null ? null : (String) e[1];
+  }
+
+  List<String> instancesOf(String url) {
+    exampleFor(url);
+    List<Object[]> l = new ArrayList<>(claims.getOrDefault(url, List.of()));
+    l.sort((a, b) -> Long.compare((Long) b[0], (Long) a[0]));
+    List<String> out = new ArrayList<>();
+    for (Object[] x : l) {
+      out.add((String) x[1]);
+    }
+    return out;
+  }
+
+  String describe(String ref, Object within) {
+    if (ref.startsWith("#")) {
+      Map<String, Object> r = null;
+      for (Object c : asListOf(get(or(within, new LinkedHashMap<>()), "contained"))) {
+        if (c instanceof Map && eq(get(c, "id"), ref.substring(1))) {
+          r = M(c);
+          break;
+        }
+      }
+      if (r == null || describing.contains(new Id(r))) {
+        return ref;
+      }
+      describing.add(new Id(r));
+      try {
+        String s = summarize(r, within);
+        return T(s) ? s : ref;
+      } finally {
+        describing.remove(new Id(r));
+      }
+    }
+    K key = new K(ref, new Id(bundleFor(within)));
+    if (describeCache.containsKey(key)) {
+      return describeCache.get(key);
+    }
+    describeCache.put(key, ref);
+    Map<String, Object> r = ref.contains("/") || ref.startsWith("urn:") ? findInstance(ref, within) : null;
+    String text = T(r) ? summarize(r, null) : null;
+    if (!T(text)) {
+      text = T(r) && ref.startsWith("urn:") ? str(r.get("resourceType")) + "/" + str(r.get("id")) : ref;
+    }
+    describeCache.put(key, text);
+    return text;
+  }
+
+  private String part(Object v, Map<Object, Object> codes, Object container) {
+    Object ref = v instanceof Map ? get(v, "reference") : null;
+    ref = ref instanceof Map ? get(ref, "reference") : ref;
+    if (ref instanceof String) {
+      Object inner = get(v, "reference") instanceof Map ? get(v, "reference") : v;
+      String text = get(inner, "display") instanceof String ? (String) get(inner, "display") : describe((String) ref, container);
+      String after = partition(text, ": ")[2];
+      return !after.isEmpty() ? after : text;
+    }
+    return fmt(v, codes);
+  }
+
+  private Object first(Map<String, Object> r, String k) {
+    Object v = r;
+    for (String seg : split(k, ".")) {
+      v = v instanceof Map ? choice(M(v), seg) : null;
+      v = v instanceof List && !L(v).isEmpty() && k.contains(".") ? L(v).get(0) : v;
+    }
+    return v;
+  }
+
+  private String what(Map<String, Object> r, List<String> keys, Map<Object, Object> codes, Object container) {
+    for (String k : keys) {
+      Object f = first(r, k);
+      if (f instanceof Map || f instanceof List) {
+        String p = part(first(r, k), codes, container);
+        if (T(p)) {
+          return p;
+        }
+      }
+    }
+    return "";
+  }
+
+  String summarize(Map<String, Object> r, Object within) {
+    Object container = T(within) ? within : r;
+    Object lang = or(r.get("language"), container instanceof Map ? get(container, "language") : null);
+    Map<Object, Object> codes = new LinkedHashMap<>();
+    for (Map<String, Object> c : allCodings(r)) {
+      if (!T(ownDisplay(c, lang))) {
+        Object d = display(c.get("system"), c.get("code"));
+        if (T(d)) {
+          codes.put(c.get("code"), d);
+        }
+      }
+    }
+    Object name = enText(r, "name");
+    if (name == null && r.get("deviceName") instanceof List) {
+      for (Object d : L(r.get("deviceName"))) {
+        if (d instanceof Map && get(d, "name") instanceof String) {
+          name = get(d, "name");
+          break;
+        }
+      }
+    }
+    Object title = null;
+    for (Object c : asListOf(r.get("content"))) {
+      if (c instanceof Map && get(c, "attachment") instanceof Map && T(get(get(c, "attachment"), "title"))) {
+        title = get(get(c, "attachment"), "title");
+        break;
+      }
+    }
+    if (r.get("title") instanceof String) {
+      return s(enText(r, "title"));
+    }
+    if (name instanceof String) {
+      return (String) name;
+    }
+    if (name instanceof List && !L(name).isEmpty()) {
+      Object n0 = L(name).get(0);
+      Object label = null;
+      for (String k : List.of("productName", "name")) {
+        if (n0 instanceof Map && get(n0, k) instanceof String) {
+          label = get(n0, k);
+          break;
+        }
+      }
+      return T(label) ? (String) label : fmt(n0);
+    }
+    if (T(title)) {
+      return str(title);
+    }
+    List<String> keys = new ArrayList<>();
+    if (List.of("DeviceUseStatement", "DeviceUsage", "DeviceDispense", "DeviceAssociation").contains(r.get("resourceType"))) {
+      keys.add("device");
+    }
+    keys.addAll(DESCRIBE_KEYS.subList(0, WHAT_KEYS));
+    if (T(what(r, keys, codes, container))) {
+      return str(r.get("resourceType")) + ": " + what(r, keys, codes, container);
+    }
+    if (T(r.get("identifier"))) {
+      Object ident = asListOf(r.get("identifier")).get(0);
+      return strip(str(r.get("resourceType")) + " " + (ident instanceof Map ? str(get(ident, "value", "")) : ""));
+    }
+    List<String> rest = DESCRIBE_KEYS.subList(WHAT_KEYS, DESCRIBE_KEYS.size());
+    if (T(what(r, rest, codes, container))) {
+      return str(r.get("resourceType")) + ": " + what(r, rest, codes, container);
+    }
+    return null;
+  }
+
+  private static String s(Object o) {
+    return o == null ? null : o instanceof String ? (String) o : str(o);
+  }
+
+  String canonical(Object url) {
+    if (canon == null) {
+      canon = new HashMap<>();
+      for (Path f : glob(out, "*-*.json")) {
+        Object r;
+        try {
+          r = load(f);
+        } catch (ValueError e) {
+          continue;
+        }
+        if (r instanceof Map && get(r, "url") instanceof String && has(r, "id") && has(r, "resourceType")) {
+          canon.putIfAbsent(get(r, "url"), str(get(r, "resourceType")) + "/" + str(get(r, "id")));
+        }
+      }
+    }
+    return url instanceof String ? canon.get(split((String) url, "|").get(0)) : null;
+  }
+
+  private List<String> packageNames(String prefixGlob, java.util.function.Predicate<Path> ok) {
+    List<String> names = new ArrayList<>();
+    for (Path pd : packageDirs) {
+      for (Path x : glob(pd, prefixGlob)) {
+        if (ok.test(x)) {
+          names.add(x.getFileName().toString());
+        }
+      }
+    }
+    return names;
+  }
+
+  Map<String, Path> packages() {
+    if (pkgs == null) {
+      pkgs = new LinkedHashMap<>();
+      inPkg = new HashMap<>();
+      pkgCopies = new HashMap<>();
+      String fv = str(asListOf(or(ig.get("fhirVersion"), pkg.get("fhirVersions"), pkg.get("fhirVersion"), "5.0.0")).get(0));
+      String core = Map.of("3.0", "r3", "4.0", "r4", "4.3", "r4b", "5.0", "r5", "6.0", "r6").getOrDefault(head(fv, 3), "r5");
+      List<Path> local = new ArrayList<>(glob(out, "ValueSet-*.json"));
+      local.addAll(glob(out, "CodeSystem-*.json"));
+      for (Path f : local) {
+        Object r;
+        try {
+          r = load(f);
+        } catch (ValueError e) {
+          continue;
+        }
+        if (T(get(r, "url"))) {
+          pkgs.putIfAbsent(str(get(r, "url")), f);
+        }
+      }
+      own = new LinkedHashMap<>(pkgs);
+      List<String> deps = new ArrayList<>();
+      deps.add("hl7.fhir." + core + ".core#" + fv);
+      for (Object d : list(ig, "dependsOn")) {
+        Object pid = get(d, "packageId");
+        String ver = str(or(get(d, "version"), ""));
+        if (T(pid) && !ver.isEmpty() && !ver.endsWith(".x")) {
+          deps.add(str(pid) + "#" + ver);
+        } else if (T(pid)) {
+          List<String> cached = packageNames(str(pid) + "#" + (ver.isEmpty() ? "" : ver.substring(0, ver.length() - 1)) + "*",
+            x -> Files.isDirectory(x.resolve("package")));
+          cached.sort((a, b) -> semverCompare(a.substring(a.indexOf('#') + 1), b.substring(b.indexOf('#') + 1)));
+          deps.add(!cached.isEmpty() ? cached.get(cached.size() - 1) : !ver.isEmpty() ? str(pid) + "#" + ver : str(pid) + " (any version)");
+        }
+      }
+      for (String dep : deps) {
+        Path p = null;
+        for (Path d : packageDirs) {
+          if (Files.isDirectory(d.resolve(dep).resolve("package"))) {
+            p = d.resolve(dep).resolve("package");
+            break;
+          }
+        }
+        if (p == null && dep.equals(deps.get(0))) {
+          List<Path> near = new ArrayList<>();
+          for (Path d : packageDirs) {
+            for (Path x : glob(d, "hl7.fhir." + core + ".core#" + head(fv, 3) + ".*")) {
+              if (Files.isDirectory(x.resolve("package"))) {
+                near.add(x);
+              }
+            }
+          }
+          near.sort((a, b) -> semverCompare(split(a.getFileName().toString(), "#").get(1), split(b.getFileName().toString(), "#").get(1)));
+          p = near.isEmpty() ? null : near.get(near.size() - 1).resolve("package");
+        }
+        if (p == null) {
+          List<String> dirs = new ArrayList<>();
+          for (Path d : packageDirs) {
+            dirs.add(d.toString());
+          }
+          warn("package " + dep + " not found in " + String.join(", ", dirs) + "; its value sets show by name only (add --packages)");
+          continue;
+        }
+        if (!dep.equals(deps.get(0))) {
+          depPkgs.add(p);
+        } else {
+          corePkg = p;
+        }
+        Path idx = p.resolve(".index.json");
+        List<Object[]> files = new ArrayList<>();
+        if (Files.exists(idx)) {
+          for (Object e : list(load(idx), "files")) {
+            files.add(new Object[] {get(e, "resourceType"), get(e, "url"), get(e, "filename"), get(e, "version")});
+          }
+        } else {
+          for (Path f : glob(p, "*.json")) {
+            Object r;
+            try {
+              r = load(f);
+            } catch (ValueError e) {
+              continue;
+            }
+            files.add(new Object[] {get(r, "resourceType"), get(r, "url"), f.getFileName().toString(), get(r, "version")});
+          }
+        }
+        for (Object[] x : files) {
+          if (List.of("ValueSet", "CodeSystem", "StructureDefinition").contains(x[0]) && T(x[1]) && x[2] != null) {
+            String url = str(x[1]);
+            Path file = p.resolve(str(x[2]));
+            pkgs.putIfAbsent(url, file);
+            inPkg.computeIfAbsent(p, k -> new LinkedHashMap<>()).putIfAbsent(url, file);
+            pkgCopies.computeIfAbsent(url, k -> new ArrayList<>()).add(file);
+            if (T(x[3])) {
+              pkgs.putIfAbsent(url + "|" + str(x[3]), file);
+            }
+          }
+        }
+      }
+    }
+    return pkgs;
+  }
+
+  Object display(Object system, Object code) {
+    if (!csCache.containsKey(system)) {
+      Map<Object, Object> m = new LinkedHashMap<>();
+      csCache.put(system, m);
+      if (localCs == null) {
+        localCs = new HashMap<>();
+        supplements = new HashMap<>();
+        for (Path f : glob(out, "CodeSystem-*.json")) {
+          Map<String, Object> cs = M(load(f));
+          if (eq(cs.get("content"), "supplement") && cs.get("supplements") instanceof String) {
+            if (str(get(cs, "language", "en")).startsWith("en")) {
+              supplements.computeIfAbsent(split((String) cs.get("supplements"), "|").get(0), k -> new ArrayList<>()).add(cs);
+            }
+          } else {
+            localCs.put(cs.get("url"), f);
+          }
+        }
+      }
+      Path f = localCs.get(system);
+      if (f == null) {
+        f = csFile(dict("system", system), null);
+      }
+      if (f == null) {
+        f = packages().get(system);
+      }
+      if (f != null) {
+        Map<String, Object> cs = M(load(f));
+        m = new LinkedHashMap<>();
+        for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
+          if (c.containsKey("code")) {
+            m.put(c.get("code"), enDisplay(c, cs));
+          }
+        }
+        csCache.put(system, m);
+        if (eq(cs.get("content"), "complete")) {
+          int n = 0;
+          for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
+            if (c.containsKey("code") && !unusable(c)) {
+              n++;
+            }
+          }
+          completeCache.put(system, n);
+        }
+        if (!head(str(or(cs.get("language"), "en")), 2).equals("en")) {
+          Set<Object> en = new HashSet<>();
+          for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
+            if (c.containsKey("code") && !eq(enDisplay(c, cs), c.get("display"))) {
+              en.add(c.get("code"));
+            }
+          }
+          enCache.put(system, en);
+        }
+        if (!localCs.containsKey(system)) {
+          for (Path other : pkgCopies.getOrDefault(system, List.of())) {
+            if (!other.equals(f)) {
+              Map<String, Object> oc = M(load(other));
+              if (head(str(or(oc.get("language"), "en")), 2).equals("en")) {
+                for (Map<String, Object> c : flattenConcepts(get(oc, "concept", new ArrayList<>()))) {
+                  if (c.containsKey("code")) {
+                    m.putIfAbsent(c.get("code"), enDisplay(c, oc));
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else if (eq(system, "urn:ietf:bcp:47") && packages().get("http://hl7.org/fhir/ValueSet/languages") != null) {
+        Map<String, Object> vs = M(load(packages().get("http://hl7.org/fhir/ValueSet/languages")));
+        m = new LinkedHashMap<>();
+        for (Object i : list(get(vs, "compose", new LinkedHashMap<>()), "include")) {
+          for (Object c : list(i, "concept")) {
+            m.put(get(c, "code"), enDisplay(c, vs));
+          }
+        }
+        csCache.put(system, m);
+      }
+      for (Map<String, Object> cs : supplements.getOrDefault(system, List.of())) {
+        for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
+          if (T(c.get("code")) && T(c.get("display")) && !T(m.get(c.get("code")))) {
+            m.put(c.get("code"), c.get("display"));
+          }
+        }
+      }
+    }
+    if (examples == null) {
+      exampleFor("");
+    }
+    K key = new K(system, code);
+    if (knownRank.getOrDefault(key, 3) <= 1 && !hasEn(system, code)) {
+      return known.get(key);
+    }
+    return or(csCache.get(system).get(code), known.get(key), seen.get(key));
+  }
+
+  boolean hasEn(Object system, Object code) {
+    Set<Object> s = enCache.get(system);
+    return s != null && s.contains(code);
+  }
+
+  Object addressVs(String part) {
+    if (addressVs == null) {
+      addressVs = new HashMap<>();
+      for (Map<String, Object> sd : sds.values()) {
+        for (Object e : list(or(sd.get("snapshot"), new LinkedHashMap<>()), "element")) {
+          Object vs = get(or(get(e, "binding"), new LinkedHashMap<>()), "valueSet");
+          String[] p = rpartition(str(get(e, "path", "")), ".");
+          if (T(vs) && lower(p[0]).endsWith("address") && List.of("city", "district", "state", "country").contains(p[2])) {
+            addressVs.putIfAbsent(p[2], vs);
+          }
+        }
+      }
+    }
+    return addressVs.get(part);
+  }
+
+  List<Object> vsSystems(Object url) {
+    Path f = localVs.containsKey(url) ? out.resolve("ValueSet-" + str(localVs.get(url)) + ".json") : packages().get(url);
+    if (f == null || !Files.exists(f)) {
+      return new ArrayList<>();
+    }
+    List<Object> out = new ArrayList<>();
+    for (Object i : list(get(load(f), "compose", new LinkedHashMap<>()), "include")) {
+      if (has(i, "system")) {
+        out.add(get(i, "system"));
+      }
+    }
+    return out;
+  }
+
+  Path csFile(Map<String, Object> inc, Path near) {
+    String[] p = partition(str(or(inc.get("system"), "")), "|");
+    String system = p[0];
+    Object ver = or(inc.get("version"), p[2]);
+    Map<String, Path> all = packages();
+    Path core = system.startsWith("http://hl7.org/fhir/") ? null : corePkg;
+    Path beside = near != null && !near.getParent().equals(core) ? inPkg.getOrDefault(near.getParent(), Map.of()).get(system) : null;
+    Path dep = null;
+    if (core != null) {
+      for (Path c : pkgCopies.getOrDefault(system, List.of())) {
+        if (!c.getParent().equals(core)) {
+          dep = c;
+          break;
+        }
+      }
+    }
+    if (T(ver) && all.get(system + "|" + str(ver)) != null) {
+      return all.get(system + "|" + str(ver));
+    }
+    if (own.get(system) != null) {
+      return own.get(system);
+    }
+    if (beside != null) {
+      return beside;
+    }
+    if (dep != null) {
+      return dep;
+    }
+    return all.get(system);
+  }
+
+  List<Object> filterCodes(Map<String, Object> inc, Path near) {
+    Path csFile = csFile(inc, near);
+    if (csFile == null) {
+      return null;
+    }
+    for (Object f : list(inc, "filter")) {
+      if (!eq(get(f, "property"), "concept") || !in(get(f, "op"), List.of("is-a", "descendent-of", "is-not-a", "="))) {
+        return null;
+      }
+    }
+    Map<String, Object> cs = M(load(csFile));
+    if (!eq(get(cs, "content", "complete"), "complete")) {
+      return null;
+    }
+    Map<Object, List<Object>> kids = new HashMap<>();
+    nest(get(cs, "concept", new ArrayList<>()), null, kids);
+    Set<Object> codes = new HashSet<>();
+    List<Map<String, Object>> flat = flattenConcepts(get(cs, "concept", new ArrayList<>()));
+    for (Map<String, Object> c : flat) {
+      codes.add(c.get("code"));
+    }
+    for (Map<String, Object> c : flat) {
+      for (Object pr : list(c, "property")) {
+        if (in(get(pr, "code"), List.of("subsumedBy", "parent")) && T(get(pr, "valueCode"))) {
+          kids.computeIfAbsent(get(pr, "valueCode"), k -> new ArrayList<>()).add(c.get("code"));
+        }
+      }
+    }
+    List<Object> out = null;
+    for (Object f : list(inc, "filter")) {
+      Object top = get(f, "value");
+      if (!codes.contains(top)) {
+        return null;
+      }
+      List<Object> below = new ArrayList<>();
+      Set<Object> belowSet = new HashSet<>();
+      List<Object> todo = new ArrayList<>(kids.getOrDefault(top, List.of()));
+      while (!todo.isEmpty()) {
+        Object c = todo.remove(0);
+        if (!belowSet.contains(c)) {
+          below.add(c);
+          belowSet.add(c);
+          todo.addAll(kids.getOrDefault(c, List.of()));
+        }
+      }
+      Object op = get(f, "op");
+      List<Object> picked = new ArrayList<>();
+      if (!eq(op, "descendent-of")) {
+        picked.add(top);
+      }
+      if (!eq(op, "=")) {
+        picked.addAll(below);
+      }
+      if (eq(op, "is-not-a")) {
+        picked = new ArrayList<>();
+        for (Map<String, Object> c : flat) {
+          if (!eq(c.get("code"), top) && !belowSet.contains(c.get("code"))) {
+            picked.add(c.get("code"));
+          }
+        }
+      }
+      if (out == null) {
+        out = picked;
+      } else {
+        Set<Object> ps = new HashSet<>(picked);
+        List<Object> keep = new ArrayList<>();
+        for (Object c : out) {
+          if (ps.contains(c)) {
+            keep.add(c);
+          }
+        }
+        out = keep;
+      }
+    }
+    return T(out) ? out : null;
+  }
+
+  private static void nest(Object concepts, Object parent, Map<Object, List<Object>> kids) {
+    for (Map<String, Object> c : maps(concepts)) {
+      if (T(parent)) {
+        kids.computeIfAbsent(parent, k -> new ArrayList<>()).add(c.get("code"));
+      }
+      nest(get(c, "concept", new ArrayList<>()), c.get("code"), kids);
+    }
+  }
+
+  Set<K> coreKeys() {
+    if (coreKeys == null) {
+      packages();
+      coreKeys = new HashSet<>();
+      for (Path f : corePkg != null ? glob(corePkg, "StructureDefinition-*.json") : List.<Path>of()) {
+        Object sd;
+        try {
+          sd = load(f);
+        } catch (ValueError e) {
+          continue;
+        }
+        if (!eq(get(sd, "derivation"), "constraint") || !eq(get(sd, "kind"), "resource")) {
+          for (Object x : list(get(sd, "snapshot", get(sd, "differential", new LinkedHashMap<>())), "element")) {
+            for (Object c : list(x, "constraint")) {
+              coreKeys.add(new K(get(c, "key"), String.join(" ", splitWs(str(or(get(c, "expression"), ""))))));
+            }
+          }
+        }
+      }
+    }
+    return coreKeys;
+  }
+
+  Set<K> releaseKeys(String rtype) {
+    if (!releaseKeys.containsKey(rtype)) {
+      Set<K> keys = new HashSet<>();
+      releaseKeys.put(rtype, keys);
+      for (String rel : List.of("r3", "r4", "r4b", "r5", "r6")) {
+        List<Path> found = new ArrayList<>();
+        for (Path d : packageDirs) {
+          for (Path x : glob(d, "hl7.fhir." + rel + ".core#*")) {
+            if (Files.isRegularFile(x.resolve("package").resolve("StructureDefinition-" + rtype + ".json"))) {
+              found.add(x);
+            }
+          }
+        }
+        found.sort((a, b) -> semverCompare(split(a.getFileName().toString(), "#").get(1), split(b.getFileName().toString(), "#").get(1)));
+        if (!found.isEmpty()) {
+          Object sd;
+          try {
+            sd = load(found.get(found.size() - 1).resolve("package").resolve("StructureDefinition-" + rtype + ".json"));
+          } catch (ValueError e) {
+            continue;
+          }
+          for (Object x : list(get(sd, "snapshot", new LinkedHashMap<>()), "element")) {
+            for (Object c : list(x, "constraint")) {
+              keys.add(new K(get(c, "key"), String.join(" ", splitWs(str(or(get(c, "expression"), "")))), get(c, "severity")));
+            }
+          }
+        }
+      }
+    }
+    return releaseKeys.get(rtype);
+  }
+
+  Map<String, Object> packageExpansion(Object url) {
+    Path f = packages().get(url);
+    if (f == null) {
+      return null;
+    }
+    Map<String, Object> vs = M(load(f));
+    Map<String, Object> byName = dict("title", vs.get("title"), "name", vs.get("name"));
+    List<Map<String, Object>> contains = new ArrayList<>();
+    Set<K> excluded = new HashSet<>();
+    for (Object excO : list(get(vs, "compose", new LinkedHashMap<>()), "exclude")) {
+      Map<String, Object> exc = M(excO);
+      List<Object> codes;
+      if (T(exc.get("filter")) && !T(exc.get("concept"))) {
+        codes = filterCodes(exc, f);
+      } else {
+        codes = new ArrayList<>();
+        for (Object c : list(exc, "concept")) {
+          codes.add(get(c, "code"));
+        }
+      }
+      if (codes == null || T(exc.get("valueSet")) || !exc.containsKey("system") || codes.isEmpty()) {
+        return byName;
+      }
+      for (Object c : codes) {
+        excluded.add(new K(exc.get("system"), c));
+      }
+    }
+    for (Object incO : list(get(vs, "compose", new LinkedHashMap<>()), "include")) {
+      Map<String, Object> inc = M(incO);
+      List<Object> picked = T(inc.get("filter")) && !T(inc.get("concept")) ? filterCodes(inc, f) : null;
+      if ((T(inc.get("filter")) && picked == null) || T(inc.get("valueSet")) || !inc.containsKey("system")) {
+        return byName;
+      }
+      Path csF = csFile(inc, f);
+      Map<String, Object> cs = csF != null ? M(load(csF)) : new LinkedHashMap<>();
+      if (!T(inc.get("concept")) && !T(inc.get("filter")) && (!T(cs) || eq(cs.get("content"), "not-present"))) {
+        return byName;
+      }
+      Map<Object, Map<String, Object>> concepts = new LinkedHashMap<>();
+      for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
+        concepts.put(c.get("code"), c);
+      }
+      List<Map<String, Object>> chosen = new ArrayList<>();
+      if (T(inc.get("concept"))) {
+        chosen.addAll(maps(inc.get("concept")));
+      } else if (picked != null) {
+        for (Object x : picked) {
+          if (concepts.containsKey(x)) {
+            chosen.add(concepts.get(x));
+          }
+        }
+      } else {
+        chosen.addAll(concepts.values());
+      }
+      for (Map<String, Object> c : chosen) {
+        Map<String, Object> full = concepts.getOrDefault(c.get("code"), c);
+        K key = new K(inc.get("system"), c.get("code"));
+        boolean abstr = unusable(full);
+        Object ord = ordinal(c) != null ? ordinal(c) : ordinal(full);
+        Object display = or(knownRank.getOrDefault(key, 3) <= 1 ? known.get(key) : false, enDisplay(c, vs), enDisplay(full, cs), known.get(key));
+        contains.add(dict("code", c.get("code"), "system", inc.get("system"), "abstract", abstr, "ordinal", ord, "display", display));
+      }
+    }
+    Set<K> seenCodes = new HashSet<>(excluded);
+    List<Object> kept = new ArrayList<>();
+    for (Map<String, Object> c : contains) {
+      if (seenCodes.add(new K(c.get("system"), c.get("code")))) {
+        kept.add(c);
+      }
+    }
+    return dict("title", vs.get("title"), "name", vs.get("name"), "expansion", dict("total", (long) kept.size(), "contains", kept));
+  }
+}

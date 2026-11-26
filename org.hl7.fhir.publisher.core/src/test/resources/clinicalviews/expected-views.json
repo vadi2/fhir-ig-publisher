@@ -1,0 +1,936 @@
+{
+ "models": [
+  {
+   "id": "triage-vitals",
+   "title": "Triage vitals",
+   "kind": "use-case",
+   "featured": true,
+   "description": "WEST-A Heart Rate profile, used to record the heart rate (hjärtfrekvens) or pulse (pulsfrekvens) measured at triage, from which the NEWS2 pulse score is calculated; WEST-A uses the heart rate instead of the pulse when it is measured",
+   "purpose": "",
+   "resource": "Observation",
+   "profile": "https://vadi2.github.io/west-a-triage-ig/StructureDefinition/west-a-heart-rate",
+   "version": "0.1.0",
+   "status": "draft",
+   "experimental": false,
+   "publisher": "WEST-A FHIR modelling (unofficial draft)",
+   "igPage": "StructureDefinition-west-a-heart-rate.html",
+   "base": {
+    "title": "heartrate",
+    "href": null
+   },
+   "example": "Observation/example-heart-rate",
+   "examplePage": "Observation-example-heart-rate",
+   "root": {
+    "label": "Triage vitals",
+    "type": "group",
+    "card": "1..1",
+    "children": [
+     {
+      "label": "Heart rate",
+      "type": "group",
+      "card": null,
+      "desc": "",
+      "children": [
+       {
+        "label": "Value (quantity)",
+        "type": "quantity",
+        "card": "0..1",
+        "path": "Observation.value[x]:valueQuantity",
+        "desc": "Beats per minute",
+        "ms": true,
+        "def": "Vital Signs value are recorded using the Quantity data type. For supporting observations such as Cuff size could use other datatypes such as CodeableConcept.",
+        "ex": "95 /min",
+        "values": [
+         "Unit: /min"
+        ],
+        "options": [
+         "/min"
+        ],
+        "uid": "triage-vitals-2"
+       },
+       {
+        "label": "Timing",
+        "type": "group",
+        "card": null,
+        "desc": "",
+        "children": [
+         {
+          "label": "Measured at",
+          "type": "datetime",
+          "card": "1..1",
+          "path": "Observation.effective[x]",
+          "desc": "Often just a dateTime for Vital Signs",
+          "ms": true,
+          "def": "Often just a dateTime for Vital Signs.",
+          "typeText": "dateTime or Period",
+          "ex": "2026-11-19 08:38",
+          "uid": "triage-vitals-4"
+         }
+        ],
+        "collapsed": true,
+        "uid": "triage-vitals-3"
+       }
+      ],
+      "uid": "triage-vitals-1"
+     },
+     {
+      "label": "Code",
+      "type": "group",
+      "card": "1..1",
+      "path": "Observation.code",
+      "desc": "Heart Rate",
+      "ms": true,
+      "children": [
+       {
+        "label": "Heart rate code",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.code.coding:HeartRateCode",
+        "desc": "Code defined by a terminology system",
+        "def": "A reference to a code defined by a terminology system.",
+        "values": [
+         "Fixed: Heart rate"
+        ],
+        "ex": "Heart rate",
+        "options": [
+         "Heart rate"
+        ],
+        "uid": "triage-vitals-6"
+       },
+       {
+        "label": "SNOMED",
+        "type": "coded",
+        "card": "0..1",
+        "path": "Observation.code.coding:snomed",
+        "desc": "The SNOMED CT code, as well as the LOINC code the vital signs profile requires",
+        "ms": true,
+        "def": "A reference to a code defined by a terminology system.",
+        "values": [
+         "Fixed: hjärtfrekvens"
+        ],
+        "ex": "hjärtfrekvens",
+        "options": [
+         "hjärtfrekvens"
+        ],
+        "uid": "triage-vitals-7"
+       }
+      ],
+      "uid": "triage-vitals-5"
+     },
+     {
+      "label": "Patient",
+      "type": "link",
+      "card": "1..1",
+      "path": "Observation.subject",
+      "desc": "Who was measured",
+      "ms": true,
+      "target": "west-a-patient",
+      "uid": "triage-vitals-8"
+     },
+     {
+      "label": "Consciousness",
+      "type": "group",
+      "card": null,
+      "desc": "",
+      "children": [
+       {
+        "label": "Value",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.value[x]",
+        "desc": "The information determined as a result of making the observation, if the information has a simple value.",
+        "ms": true,
+        "def": "The information determined as a result of making the observation, if the information has a simple value.",
+        "vs": {
+         "title": "WEST-A ACVPU",
+         "strength": "required",
+         "url": "https://vadi2.github.io/west-a-triage-ig/ValueSet/west-a-acvpu-vs",
+         "page": "ValueSet-west-a-acvpu-vs.html",
+         "total": 5
+        },
+        "values": [
+         "Acute confusion",
+         "Mentally alert",
+         "Responds to pain",
+         "Responds to voice",
+         "Unresponsive"
+        ],
+        "options": [
+         "Acute confusion",
+         "Mentally alert",
+         "Responds to pain",
+         "Responds to voice",
+         "Unresponsive"
+        ],
+        "uid": "triage-vitals-10"
+       }
+      ],
+      "collapsed": true,
+      "uid": "triage-vitals-9"
+     },
+     {
+      "label": "Other",
+      "type": "group",
+      "card": null,
+      "desc": "Elements not yet placed in a section in views.json.",
+      "children": [
+       {
+        "label": "Status",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.status",
+        "desc": "The status of the result value.",
+        "ms": true,
+        "def": "The status of the result value.",
+        "vs": {
+         "title": "observation-status",
+         "strength": "required",
+         "url": "http://hl7.org/fhir/ValueSet/observation-status",
+         "total": 0
+        },
+        "values": [
+         "observation-status"
+        ],
+        "ex": "final",
+        "uid": "triage-vitals-12"
+       },
+       {
+        "label": "Category",
+        "type": "group",
+        "card": "1..*",
+        "path": "Observation.category",
+        "desc": "Classification of  type of observation",
+        "ms": true,
+        "def": "A code that classifies the general type of observation being made.",
+        "ex": "Vital Signs",
+        "children": [
+         {
+          "label": "Vscat",
+          "type": "coded",
+          "card": "1..1",
+          "path": "Observation.category:VSCat",
+          "desc": "Classification of  type of observation",
+          "ms": true,
+          "def": "A code that classifies the general type of observation being made.",
+          "vs": {
+           "title": "observation-category",
+           "strength": "preferred",
+           "url": "http://hl7.org/fhir/ValueSet/observation-category",
+           "total": 0
+          },
+          "values": [
+           "Fixed: Vital Signs"
+          ],
+          "ex": "Vital Signs",
+          "options": [
+           "Vital Signs"
+          ],
+          "uid": "triage-vitals-14"
+         }
+        ],
+        "uid": "triage-vitals-13"
+       },
+       {
+        "label": "Encounter",
+        "type": "link",
+        "card": "0..1",
+        "path": "Observation.encounter",
+        "desc": "The emergency department visit",
+        "ms": true,
+        "def": "The healthcare event  (e.g. a patient and healthcare provider interaction) during which this observation is made.",
+        "target": "Encounter",
+        "ex": "Encounter: emergency",
+        "uid": "triage-vitals-15"
+       },
+       {
+        "label": "Data absent reason",
+        "type": "coded",
+        "card": "0..1",
+        "path": "Observation.dataAbsentReason",
+        "desc": "Why the result is missing",
+        "ms": true,
+        "def": "Provides a reason why the expected value in the element Observation.value[x] is missing.",
+        "vs": {
+         "title": "data-absent-reason",
+         "strength": "extensible",
+         "url": "http://hl7.org/fhir/ValueSet/data-absent-reason",
+         "total": 0
+        },
+        "values": [
+         "data-absent-reason"
+        ],
+        "uid": "triage-vitals-16"
+       },
+       {
+        "label": "Component",
+        "type": "group",
+        "card": "0..*",
+        "path": "Observation.component",
+        "desc": "Used when reporting systolic and diastolic blood pressure.",
+        "ms": true,
+        "children": [
+         {
+          "label": "Code",
+          "type": "coded",
+          "card": "1..1",
+          "path": "Observation.component.code",
+          "desc": "Type of component observation (code / type)",
+          "ms": true,
+          "def": "Describes what was observed. Sometimes this is called the observation \"code\".",
+          "vs": {
+           "title": "observation-vitalsignresult",
+           "strength": "extensible",
+           "url": "http://hl7.org/fhir/ValueSet/observation-vitalsignresult",
+           "total": 0
+          },
+          "values": [
+           "observation-vitalsignresult"
+          ],
+          "uid": "triage-vitals-18"
+         },
+         {
+          "label": "Value",
+          "type": "coded",
+          "card": "0..1",
+          "path": "Observation.component.value[x]",
+          "desc": "Vital Sign Value recorded with UCUM",
+          "ms": true,
+          "def": "Vital Sign Value recorded with UCUM.",
+          "typeText": "Quantity or CodeableConcept or string or boolean or integer or Range or Ratio or SampledData or time or dateTime or Period",
+          "vs": {
+           "title": "ucum-vitals-common",
+           "strength": "extensible",
+           "url": "http://hl7.org/fhir/ValueSet/ucum-vitals-common",
+           "total": 0
+          },
+          "values": [
+           "ucum-vitals-common"
+          ],
+          "uid": "triage-vitals-19"
+         },
+         {
+          "label": "Data absent reason",
+          "type": "coded",
+          "card": "0..1",
+          "path": "Observation.component.dataAbsentReason",
+          "desc": "Why the component result is missing",
+          "ms": true,
+          "def": "Provides a reason why the expected value in the element Observation.component.value[x] is missing.",
+          "vs": {
+           "title": "data-absent-reason",
+           "strength": "extensible",
+           "url": "http://hl7.org/fhir/ValueSet/data-absent-reason",
+           "total": 0
+          },
+          "values": [
+           "data-absent-reason"
+          ],
+          "uid": "triage-vitals-20"
+         }
+        ],
+        "uid": "triage-vitals-17"
+       },
+       {
+        "label": "Status",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.status",
+        "desc": "The status of the result value.",
+        "def": "The status of the result value.",
+        "vs": {
+         "title": "observation-status",
+         "strength": "required",
+         "url": "http://hl7.org/fhir/ValueSet/observation-status",
+         "total": 0
+        },
+        "values": [
+         "observation-status"
+        ],
+        "uid": "triage-vitals-21"
+       },
+       {
+        "label": "Category",
+        "type": "group",
+        "card": "1..*",
+        "path": "Observation.category",
+        "desc": "Classification of  type of observation",
+        "def": "A code that classifies the general type of observation being made.",
+        "children": [
+         {
+          "label": "Exam",
+          "type": "coded",
+          "card": "1..1",
+          "path": "Observation.category:exam",
+          "desc": "Classification of  type of observation",
+          "ms": true,
+          "def": "A code that classifies the general type of observation being made.",
+          "vs": {
+           "title": "observation-category",
+           "strength": "preferred",
+           "url": "http://hl7.org/fhir/ValueSet/observation-category",
+           "total": 0
+          },
+          "values": [
+           "Fixed: Exam"
+          ],
+          "options": [
+           "Exam"
+          ],
+          "uid": "triage-vitals-23"
+         }
+        ],
+        "uid": "triage-vitals-22"
+       },
+       {
+        "label": "Code",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.code",
+        "desc": "Type of observation (code / type)",
+        "def": "Describes what was observed. Sometimes this is called the observation \"name\".",
+        "vs": {
+         "title": "observation-codes",
+         "strength": "example",
+         "url": "http://hl7.org/fhir/ValueSet/observation-codes",
+         "total": 0
+        },
+        "values": [
+         "Fixed: poäng enligt ACVPU-skalan (Alert Confusion Voice Pain Unresponsive)"
+        ],
+        "options": [
+         "poäng enligt ACVPU-skalan (Alert Confusion Voice Pain Unresponsive)"
+        ],
+        "uid": "triage-vitals-24"
+       },
+       {
+        "label": "Subject",
+        "type": "link",
+        "card": "1..1",
+        "path": "Observation.subject",
+        "desc": "Who and/or what the observation is about",
+        "ms": true,
+        "def": "The patient, or group of patients, location, or device this observation is about and into whose record the observation is placed. If the actual focus of the observation is different from the subject (or a sample of, part, or region of the subject), the focus element or the code itself specifies the actual focus of the observation.",
+        "target": "west-a-patient",
+        "uid": "triage-vitals-25"
+       },
+       {
+        "label": "Encounter",
+        "type": "link",
+        "card": "0..1",
+        "path": "Observation.encounter",
+        "desc": "The emergency department visit",
+        "ms": true,
+        "def": "The healthcare event  (e.g. a patient and healthcare provider interaction) during which this observation is made.",
+        "target": "Encounter",
+        "uid": "triage-vitals-26"
+       },
+       {
+        "label": "Effective",
+        "type": "datetime",
+        "card": "1..1",
+        "path": "Observation.effective[x]",
+        "desc": "Clinically relevant time/time-period for observation",
+        "ms": true,
+        "def": "The time or time-period the observed value is asserted as being true. For biological subjects - e.g. human patients - this is usually called the \"physiologically relevant time\". This is usually either the time of the procedure or of specimen collection, but very often the source of the date/time is not known, only the date/time itself.",
+        "typeText": "dateTime or Period or Timing or instant",
+        "uid": "triage-vitals-27"
+       },
+       {
+        "label": "Performer",
+        "type": "link",
+        "card": "0..*",
+        "path": "Observation.performer",
+        "desc": "Who is responsible for the observation",
+        "ms": true,
+        "def": "Who was responsible for asserting the observed value as \"true\".",
+        "target": "Practitioner / PractitionerRole",
+        "uid": "triage-vitals-28"
+       }
+      ],
+      "uid": "triage-vitals-11"
+     }
+    ],
+    "uid": "triage-vitals-0"
+   },
+   "uses": [
+    [
+     "Heart Rate",
+     "StructureDefinition-west-a-heart-rate.html"
+    ],
+    [
+     "Consciousness",
+     "StructureDefinition-west-a-consciousness.html"
+    ]
+   ]
+  },
+  {
+   "id": "west-a-consciousness",
+   "title": "Consciousness",
+   "sub": "Observation",
+   "icon": "Ob",
+   "kind": "profile",
+   "concept": "Consciousness",
+   "description": "WEST-A Consciousness profile, used to record the level of consciousness on the ACVPU scale (medvetandegrad) assessed at triage, from which the NEWS2 consciousness score is calculated",
+   "purpose": "",
+   "resource": "Observation",
+   "profile": "https://vadi2.github.io/west-a-triage-ig/StructureDefinition/west-a-consciousness",
+   "version": "0.1.0",
+   "status": "draft",
+   "experimental": false,
+   "publisher": "WEST-A FHIR modelling (unofficial draft)",
+   "igPage": "StructureDefinition-west-a-consciousness.html",
+   "base": null,
+   "example": "Observation/example-consciousness",
+   "examplePage": "Observation-example-consciousness",
+   "root": {
+    "label": "Consciousness",
+    "type": "group",
+    "card": "1..1",
+    "children": [
+     {
+      "label": "Status",
+      "type": "coded",
+      "card": "1..1",
+      "path": "Observation.status",
+      "desc": "The status of the result value.",
+      "def": "The status of the result value.",
+      "vs": {
+       "title": "observation-status",
+       "strength": "required",
+       "url": "http://hl7.org/fhir/ValueSet/observation-status",
+       "total": 0
+      },
+      "values": [
+       "observation-status"
+      ],
+      "ex": "final",
+      "uid": "west-a-consciousness-1"
+     },
+     {
+      "label": "Category",
+      "type": "group",
+      "card": "1..*",
+      "path": "Observation.category",
+      "desc": "Classification of  type of observation",
+      "def": "A code that classifies the general type of observation being made.",
+      "ex": "Exam",
+      "children": [
+       {
+        "label": "Exam",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.category:exam",
+        "desc": "Classification of  type of observation",
+        "ms": true,
+        "def": "A code that classifies the general type of observation being made.",
+        "vs": {
+         "title": "observation-category",
+         "strength": "preferred",
+         "url": "http://hl7.org/fhir/ValueSet/observation-category",
+         "total": 0
+        },
+        "values": [
+         "Fixed: Exam"
+        ],
+        "ex": "Exam",
+        "options": [
+         "Exam"
+        ],
+        "uid": "west-a-consciousness-3"
+       }
+      ],
+      "uid": "west-a-consciousness-2"
+     },
+     {
+      "label": "Code",
+      "type": "coded",
+      "card": "1..1",
+      "path": "Observation.code",
+      "desc": "Type of observation (code / type)",
+      "def": "Describes what was observed. Sometimes this is called the observation \"name\".",
+      "vs": {
+       "title": "observation-codes",
+       "strength": "example",
+       "url": "http://hl7.org/fhir/ValueSet/observation-codes",
+       "total": 0
+      },
+      "values": [
+       "Fixed: poäng enligt ACVPU-skalan (Alert Confusion Voice Pain Unresponsive)"
+      ],
+      "ex": "poäng enligt ACVPU-skalan (Alert Confusion Voice Pain Unresponsive)",
+      "options": [
+       "poäng enligt ACVPU-skalan (Alert Confusion Voice Pain Unresponsive)"
+      ],
+      "uid": "west-a-consciousness-4"
+     },
+     {
+      "label": "Subject",
+      "type": "link",
+      "card": "1..1",
+      "path": "Observation.subject",
+      "desc": "Who and/or what the observation is about",
+      "ms": true,
+      "def": "The patient, or group of patients, location, or device this observation is about and into whose record the observation is placed. If the actual focus of the observation is different from the subject (or a sample of, part, or region of the subject), the focus element or the code itself specifies the actual focus of the observation.",
+      "target": "west-a-patient",
+      "ex": "Maria Birgitta Ljungberg",
+      "uid": "west-a-consciousness-5"
+     },
+     {
+      "label": "Encounter",
+      "type": "link",
+      "card": "0..1",
+      "path": "Observation.encounter",
+      "desc": "The emergency department visit",
+      "ms": true,
+      "def": "The healthcare event  (e.g. a patient and healthcare provider interaction) during which this observation is made.",
+      "target": "Encounter",
+      "ex": "Encounter: emergency",
+      "uid": "west-a-consciousness-6"
+     },
+     {
+      "label": "Effective",
+      "type": "datetime",
+      "card": "1..1",
+      "path": "Observation.effective[x]",
+      "desc": "Clinically relevant time/time-period for observation",
+      "ms": true,
+      "def": "The time or time-period the observed value is asserted as being true. For biological subjects - e.g. human patients - this is usually called the \"physiologically relevant time\". This is usually either the time of the procedure or of specimen collection, but very often the source of the date/time is not known, only the date/time itself.",
+      "typeText": "dateTime or Period or Timing or instant",
+      "ex": "2026-11-19 08:38",
+      "uid": "west-a-consciousness-7"
+     },
+     {
+      "label": "Performer",
+      "type": "link",
+      "card": "0..*",
+      "path": "Observation.performer",
+      "desc": "Who is responsible for the observation",
+      "ms": true,
+      "def": "Who was responsible for asserting the observed value as \"true\".",
+      "target": "Practitioner / PractitionerRole",
+      "ex": "Practitioner/example-practitioner-triage-nurse",
+      "uid": "west-a-consciousness-8"
+     },
+     {
+      "label": "Value",
+      "type": "coded",
+      "card": "1..1",
+      "path": "Observation.value[x]",
+      "desc": "The information determined as a result of making the observation, if the information has a simple value.",
+      "ms": true,
+      "def": "The information determined as a result of making the observation, if the information has a simple value.",
+      "vs": {
+       "title": "WEST-A ACVPU",
+       "strength": "required",
+       "url": "https://vadi2.github.io/west-a-triage-ig/ValueSet/west-a-acvpu-vs",
+       "page": "ValueSet-west-a-acvpu-vs.html",
+       "total": 5
+      },
+      "values": [
+       "Acute confusion",
+       "Mentally alert",
+       "Responds to pain",
+       "Responds to voice",
+       "Unresponsive"
+      ],
+      "options": [
+       "Acute confusion",
+       "Mentally alert",
+       "Responds to pain",
+       "Responds to voice",
+       "Unresponsive"
+      ],
+      "ex": "Mentally alert",
+      "uid": "west-a-consciousness-9"
+     }
+    ],
+    "uid": "west-a-consciousness-0"
+   }
+  },
+  {
+   "id": "west-a-heart-rate",
+   "title": "Heart Rate",
+   "sub": "Observation",
+   "icon": "Ob",
+   "kind": "profile",
+   "concept": "Heart Rate",
+   "description": "WEST-A Heart Rate profile, used to record the heart rate (hjärtfrekvens) or pulse (pulsfrekvens) measured at triage, from which the NEWS2 pulse score is calculated; WEST-A uses the heart rate instead of the pulse when it is measured",
+   "purpose": "",
+   "resource": "Observation",
+   "profile": "https://vadi2.github.io/west-a-triage-ig/StructureDefinition/west-a-heart-rate",
+   "version": "0.1.0",
+   "status": "draft",
+   "experimental": false,
+   "publisher": "WEST-A FHIR modelling (unofficial draft)",
+   "igPage": "StructureDefinition-west-a-heart-rate.html",
+   "base": {
+    "title": "heartrate",
+    "href": null
+   },
+   "example": "Observation/example-heart-rate",
+   "examplePage": "Observation-example-heart-rate",
+   "root": {
+    "label": "Heart Rate",
+    "type": "group",
+    "card": "1..1",
+    "children": [
+     {
+      "label": "Status",
+      "type": "coded",
+      "card": "1..1",
+      "path": "Observation.status",
+      "desc": "The status of the result value.",
+      "ms": true,
+      "def": "The status of the result value.",
+      "vs": {
+       "title": "observation-status",
+       "strength": "required",
+       "url": "http://hl7.org/fhir/ValueSet/observation-status",
+       "total": 0
+      },
+      "values": [
+       "observation-status"
+      ],
+      "ex": "final",
+      "uid": "west-a-heart-rate-1"
+     },
+     {
+      "label": "Category",
+      "type": "group",
+      "card": "1..*",
+      "path": "Observation.category",
+      "desc": "Classification of  type of observation",
+      "ms": true,
+      "def": "A code that classifies the general type of observation being made.",
+      "ex": "Vital Signs",
+      "children": [
+       {
+        "label": "Vscat",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.category:VSCat",
+        "desc": "Classification of  type of observation",
+        "ms": true,
+        "def": "A code that classifies the general type of observation being made.",
+        "vs": {
+         "title": "observation-category",
+         "strength": "preferred",
+         "url": "http://hl7.org/fhir/ValueSet/observation-category",
+         "total": 0
+        },
+        "values": [
+         "Fixed: Vital Signs"
+        ],
+        "ex": "Vital Signs",
+        "options": [
+         "Vital Signs"
+        ],
+        "uid": "west-a-heart-rate-3"
+       }
+      ],
+      "uid": "west-a-heart-rate-2"
+     },
+     {
+      "label": "Code",
+      "type": "group",
+      "card": "1..1",
+      "path": "Observation.code",
+      "desc": "Heart Rate",
+      "ms": true,
+      "def": "Heart Rate.",
+      "ex": "Heart rate, hjärtfrekvens",
+      "children": [
+       {
+        "label": "Heart rate code",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.code.coding:HeartRateCode",
+        "desc": "Code defined by a terminology system",
+        "def": "A reference to a code defined by a terminology system.",
+        "values": [
+         "Fixed: Heart rate"
+        ],
+        "ex": "Heart rate",
+        "options": [
+         "Heart rate"
+        ],
+        "uid": "west-a-heart-rate-5"
+       },
+       {
+        "label": "SNOMED",
+        "type": "coded",
+        "card": "0..1",
+        "path": "Observation.code.coding:snomed",
+        "desc": "The SNOMED CT code, as well as the LOINC code the vital signs profile requires",
+        "ms": true,
+        "def": "A reference to a code defined by a terminology system.",
+        "values": [
+         "Fixed: hjärtfrekvens"
+        ],
+        "ex": "hjärtfrekvens",
+        "options": [
+         "hjärtfrekvens"
+        ],
+        "uid": "west-a-heart-rate-6"
+       }
+      ],
+      "uid": "west-a-heart-rate-4"
+     },
+     {
+      "label": "Subject",
+      "type": "link",
+      "card": "1..1",
+      "path": "Observation.subject",
+      "desc": "Who and/or what the observation is about",
+      "ms": true,
+      "def": "The patient, or group of patients, location, or device this observation is about and into whose record the observation is placed. If the actual focus of the observation is different from the subject (or a sample of, part, or region of the subject), the focus element or the code itself specifies the actual focus of the observation.",
+      "target": "west-a-patient",
+      "ex": "Maria Birgitta Ljungberg",
+      "uid": "west-a-heart-rate-7"
+     },
+     {
+      "label": "Encounter",
+      "type": "link",
+      "card": "0..1",
+      "path": "Observation.encounter",
+      "desc": "The emergency department visit",
+      "ms": true,
+      "def": "The healthcare event  (e.g. a patient and healthcare provider interaction) during which this observation is made.",
+      "target": "Encounter",
+      "ex": "Encounter: emergency",
+      "uid": "west-a-heart-rate-8"
+     },
+     {
+      "label": "Measured at",
+      "type": "datetime",
+      "card": "1..1",
+      "path": "Observation.effective[x]",
+      "desc": "Often just a dateTime for Vital Signs",
+      "ms": true,
+      "def": "Often just a dateTime for Vital Signs.",
+      "typeText": "dateTime or Period",
+      "ex": "2026-11-19 08:38",
+      "uid": "west-a-heart-rate-9"
+     },
+     {
+      "label": "Value (quantity)",
+      "type": "quantity",
+      "card": "0..1",
+      "path": "Observation.value[x]:valueQuantity",
+      "desc": "Beats per minute",
+      "ms": true,
+      "def": "Vital Signs value are recorded using the Quantity data type. For supporting observations such as Cuff size could use other datatypes such as CodeableConcept.",
+      "ex": "95 /min",
+      "values": [
+       "Unit: /min"
+      ],
+      "options": [
+       "/min"
+      ],
+      "uid": "west-a-heart-rate-10"
+     },
+     {
+      "label": "Data absent reason",
+      "type": "coded",
+      "card": "0..1",
+      "path": "Observation.dataAbsentReason",
+      "desc": "Why the result is missing",
+      "ms": true,
+      "def": "Provides a reason why the expected value in the element Observation.value[x] is missing.",
+      "vs": {
+       "title": "data-absent-reason",
+       "strength": "extensible",
+       "url": "http://hl7.org/fhir/ValueSet/data-absent-reason",
+       "total": 0
+      },
+      "values": [
+       "data-absent-reason"
+      ],
+      "uid": "west-a-heart-rate-11"
+     },
+     {
+      "label": "Component",
+      "type": "group",
+      "card": "0..*",
+      "path": "Observation.component",
+      "desc": "Used when reporting systolic and diastolic blood pressure.",
+      "ms": true,
+      "children": [
+       {
+        "label": "Code",
+        "type": "coded",
+        "card": "1..1",
+        "path": "Observation.component.code",
+        "desc": "Type of component observation (code / type)",
+        "ms": true,
+        "def": "Describes what was observed. Sometimes this is called the observation \"code\".",
+        "vs": {
+         "title": "observation-vitalsignresult",
+         "strength": "extensible",
+         "url": "http://hl7.org/fhir/ValueSet/observation-vitalsignresult",
+         "total": 0
+        },
+        "values": [
+         "observation-vitalsignresult"
+        ],
+        "uid": "west-a-heart-rate-13"
+       },
+       {
+        "label": "Value",
+        "type": "coded",
+        "card": "0..1",
+        "path": "Observation.component.value[x]",
+        "desc": "Vital Sign Value recorded with UCUM",
+        "ms": true,
+        "def": "Vital Sign Value recorded with UCUM.",
+        "typeText": "Quantity or CodeableConcept or string or boolean or integer or Range or Ratio or SampledData or time or dateTime or Period",
+        "vs": {
+         "title": "ucum-vitals-common",
+         "strength": "extensible",
+         "url": "http://hl7.org/fhir/ValueSet/ucum-vitals-common",
+         "total": 0
+        },
+        "values": [
+         "ucum-vitals-common"
+        ],
+        "uid": "west-a-heart-rate-14"
+       },
+       {
+        "label": "Data absent reason",
+        "type": "coded",
+        "card": "0..1",
+        "path": "Observation.component.dataAbsentReason",
+        "desc": "Why the component result is missing",
+        "ms": true,
+        "def": "Provides a reason why the expected value in the element Observation.component.value[x] is missing.",
+        "vs": {
+         "title": "data-absent-reason",
+         "strength": "extensible",
+         "url": "http://hl7.org/fhir/ValueSet/data-absent-reason",
+         "total": 0
+        },
+        "values": [
+         "data-absent-reason"
+        ],
+        "uid": "west-a-heart-rate-15"
+       }
+      ],
+      "uid": "west-a-heart-rate-12"
+     }
+    ],
+    "uid": "west-a-heart-rate-0"
+   }
+  }
+ ],
+ "meta": {
+  "title": "WEST-A test guide clinical views",
+  "intro": "",
+  "guideName": "WEST-A test guide",
+  "languages": [
+   "Swedish",
+   "English"
+  ],
+  "igUrl": "https://example.org/ig/",
+  "igVersion": "0.1.0"
+ }
+}

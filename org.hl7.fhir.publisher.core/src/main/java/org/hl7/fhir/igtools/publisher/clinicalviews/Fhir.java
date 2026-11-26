@@ -1,0 +1,1101 @@
+package org.hl7.fhir.igtools.publisher.clinicalviews;
+
+import static org.hl7.fhir.igtools.publisher.clinicalviews.Py.*;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+
+/** The module-level constants and functions of generate.py. */
+final class Fhir {
+
+  private Fhir() {
+  }
+
+  static final Set<String> ROOT_TECH = Set.of("meta", "implicitRules", "language", "text", "contained");
+  static final Set<String> ANY_TECH = Set.of("id", "extension", "modifierExtension");
+  static final Set<String> LEAF_TYPES = Set.of("Identifier", "CodeableConcept", "Coding", "Quantity", "SimpleQuantity", "Duration", "Age",
+    "Distance", "Count", "Period", "Reference", "CodeableReference", "Ratio", "RatioRange", "Range", "Annotation", "ContactPoint", "Money",
+    "Attachment", "Signature", "Extension");
+  static final Map<String, String> TYPE_MAP = map("string", "text", "markdown", "text", "Annotation", "text", "uri", "text", "url", "text",
+    "canonical", "text", "Attachment", "text", "ContactPoint", "text", "HumanName", "text", "Address", "text", "base64Binary", "text",
+    "code", "coded", "Coding", "coded", "CodeableConcept", "coded", "Identifier", "id", "oid", "id", "uuid", "id", "id", "id",
+    "Quantity", "quantity", "SimpleQuantity", "quantity", "Duration", "quantity", "Age", "quantity", "Distance", "quantity", "Count", "quantity",
+    "Money", "quantity", "Range", "text", "integer", "count", "positiveInt", "count", "unsignedInt", "count", "integer64", "count",
+    "decimal", "decimal", "Ratio", "ratio", "RatioRange", "ratio", "date", "date", "dateTime", "datetime", "instant", "datetime",
+    "time", "time", "Period", "period", "boolean", "bool", "Reference", "link");
+  static final Set<String> CONFORMANCE = Set.of("StructureDefinition", "ValueSet", "CodeSystem", "ConceptMap", "NamingSystem",
+    "ImplementationGuide", "CapabilityStatement", "SearchParameter", "OperationDefinition", "StructureMap", "package", "expansions", "qa");
+  static final Set<String> PRIMITIVES = Set.of("instant", "markdown", "canonical", "uri", "url", "string", "code", "id", "oid", "uuid", "base64Binary");
+  static final List<String> DESCRIBE_KEYS = List.of("code", "vaccineCode", "recommendation.vaccineCode", "medication", "suppliedItem.item",
+    "item.concept", "itemCodeableConcept", "relationship", "type", "class", "category", "productCode", "ingredient.item",
+    "practitioner", "organization", "agent.who", "subject");
+  static final int WHAT_KEYS = 13;
+  static final Set<String> CONTACT_SYSTEMS = Set.of("phone", "fax", "email", "pager", "url", "sms", "other");
+  static final Set<String> ADDRESS_KEYS = Set.of("id", "extension", "use", "type", "text", "line", "city", "district", "state", "postalCode", "country", "period");
+  static final Map<String, String> KIND_WORDS = map("link", "reference", "coded", "code", "text", "text", "date", "date", "datetime", "date and time",
+    "quantity", "amount", "count", "number", "decimal", "number", "bool", "flag", "id", "identifier");
+  static final Map<String, String> UNIT_WORDS = map("s", "second", "min", "minute", "h", "hour", "d", "day", "wk", "week", "mo", "month", "a", "year");
+  static final Map<String, String> PART_BINDING = map("Coding", "code", "Ratio", "numerator.code", "Quantity", "code", "SimpleQuantity", "code",
+    "Duration", "code", "Age", "code", "Distance", "code", "Count", "code", "Money", "currency");
+  static final int MAX_VALUES = 12;
+  static final int MAX_OPTIONS = 60;
+  static final Map<String, String> SYSTEM_NAMES = map("http://loinc.org", "LOINC", "http://snomed.info/sct", "SNOMED CT", "http://unitsofmeasure.org", "UCUM");
+  static final List<String> STRICT = List.of("required", "extensible", "preferred", "example");
+  static final String CYRILLIC = "[\u0400-\u04ff]";
+  static final List<String> PART_ORDER = List.of("type", "system", "code", "value", "contentType", "currency", "use");
+  static final Map<String, List<String>> FIXED_PARTS = Map.of("Identifier", List.of("type", "use"), "ContactPoint", List.of("system", "use"),
+    "Attachment", List.of("contentType"));
+  static final Map<String, String> CODE_SYSTEMS = map("Identifier|use", "http://hl7.org/fhir/identifier-use",
+    "ContactPoint|system", "http://hl7.org/fhir/contact-point-system", "ContactPoint|use", "http://hl7.org/fhir/contact-point-use");
+  static final Map<String, String> TYPE_WORDS = map("dateTime", "date and time", "boolean", "yes / no", "CodeableConcept", "coded", "Coding", "coded",
+    "string", "text", "Timing", "schedule", "integer", "number", "decimal", "number", "Reference", "reference");
+
+  static Map<String, String> map(String... kv) {
+    Map<String, String> m = new LinkedHashMap<>();
+    for (int i = 0; i < kv.length; i += 2) {
+      m.put(kv[i], kv[i + 1]);
+    }
+    return Collections.unmodifiableMap(m);
+  }
+
+  /** A hashable tuple, for Python's tuple keys and set members. */
+  record K(Object a, Object b, Object c) {
+    K(Object a, Object b) {
+      this(a, b, null);
+    }
+  }
+
+  static Object plain(Object md) {
+    if (!(md instanceof String)) {
+      return md;
+    }
+    String s = (String) md;
+    s = sub("!\\[[^\\]]*\\]\\([^)]*\\)", "", s);
+    s = sub("\\[([^\\]]+)\\]\\([^)]*\\)", m -> m.group(1), s);
+    s = sub("(\\*\\*|__)(.+?)\\1", m -> m.group(2), s);
+    s = sub("`([^`]+)`", m -> m.group(1), s);
+    return sub("(?m)^#+\\s+", "", s);
+  }
+
+  static String plainS(Object md) {
+    Object p = plain(md);
+    return p == null ? null : p instanceof String ? (String) p : str(p);
+  }
+
+  static String firstSentence(String text) {
+    String line = split(strip(text == null ? "" : text), "\n").get(0);
+    Matcher m = match("(.+?[.!?])(\\s|$)", line);
+    return strip(m != null ? m.group(1) : line);
+  }
+
+  static String humanize(String name) {
+    name = name.replace("[x]", "");
+    List<String> words = splitWs(sub("(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("-", " "));
+    String text = !words.isEmpty() ? capitalize(String.join(" ", words)) : name;
+    if (!words.isEmpty()) {
+      List<String> ts = split(text, " ");
+      List<String> out = new ArrayList<>();
+      for (int i = 0; i < Math.min(words.size(), ts.size()); i++) {
+        String w = words.get(i);
+        out.add(len(w) > 1 && isUpper(w) && isAlpha(w) ? w : ts.get(i));
+      }
+      text = String.join(" ", out);
+    }
+    List<String> ws = split(text, " ");
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < ws.size(); i++) {
+      String w = ws.get(i);
+      out.add((len(w) > 2 && isAlpha(w) && !search("[aeiouyAEIOUY]", w)) || (w.equals("id") && i != 0) ? upper(w) : w);
+    }
+    return String.join(" ", out);
+  }
+
+  static String typeSliceLabel(String last, Map<String, Object> e) {
+    String[] p = partition(last, ":");
+    String head = p[0];
+    String name = p[2];
+    List<Object> codes = new ArrayList<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      codes.add(t.get("code"));
+    }
+    if (head.endsWith("[x]") && codes.size() == 1 && codes.get(0) instanceof String) {
+      String c = (String) codes.get(0);
+      if (name.equals(head.substring(0, head.length() - 3) + cap1(c))) {
+        String w = TYPE_WORDS.get(c);
+        return humanize(head) + " (" + (T(w) ? w : lower(humanize(c))) + ")";
+      }
+    }
+    return null;
+  }
+
+  private static String acronymKey(String w) {
+    return sub("[^0-9a-z]", "", lower(w));
+  }
+
+  static String acronyms(String label, Object text) {
+    Map<String, String> found = new HashMap<>();
+    for (String w : findall("[\\w-]+", T(text) ? str(text) : "")) {
+      if (w.codePoints().filter(Character::isUpperCase).count() >= 2) {
+        found.put(acronymKey(w), w);
+      }
+    }
+    List<String> out = new ArrayList<>();
+    for (String w : splitWs(label)) {
+      out.add(found.getOrDefault(acronymKey(w), w));
+    }
+    return String.join(" ", out);
+  }
+
+  static String parentId(String eid) {
+    String[] p = rpartition(eid, ".");
+    String head = p[0];
+    String last = p[2];
+    if (last.contains(":")) {
+      return !head.isEmpty() ? head + "." + split(last, ":").get(0) : split(last, ":").get(0);
+    }
+    return head;
+  }
+
+  static boolean isSlice(String eid) {
+    return last(eid, ".").contains(":");
+  }
+
+  static boolean isTech(Map<String, Object> e) {
+    String path = (String) e.get("path");
+    List<String> segs = split(path, ".");
+    String last = segs.get(segs.size() - 1);
+    return !isSlice((String) e.get("id")) && (ANY_TECH.contains(last) || (ROOT_TECH.contains(last) && segs.size() - 1 == 1));
+  }
+
+  static boolean isTypeMarker(Map<String, Map<String, Object>> byId, String eid) {
+    return eq(fixedValue(byId.get(eid + ".url")), "http://hl7.org/fhir/StructureDefinition/_datatype");
+  }
+
+  static String combine(String inner, String outer) {
+    List<String> a = split(inner, "..");
+    List<String> b = split(outer, "..");
+    return (b.get(0).equals("0") ? "0" : a.get(0)) + ".." + (!b.get(1).equals("1") ? "*" : a.get(1));
+  }
+
+  static boolean contains(Object actual, Object pattern) {
+    if (actual instanceof List) {
+      for (Object a : L(actual)) {
+        if (contains(a, pattern)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (pattern instanceof Map) {
+      if (!(actual instanceof Map)) {
+        return false;
+      }
+      Map<String, Object> am = M(actual);
+      for (Map.Entry<String, Object> en : M(pattern).entrySet()) {
+        if (!am.containsKey(en.getKey())) {
+          return false;
+        }
+        Object av = am.get(en.getKey());
+        Object pv = en.getValue();
+        if (pv instanceof List) {
+          for (Object x : L(pv)) {
+            if (!contains(av, x)) {
+              return false;
+            }
+          }
+        } else if (!contains(av, pv)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return eq(actual, pattern);
+  }
+
+  static Object ordinal(Object c) {
+    for (Object x : list(c, "extension")) {
+      if (x instanceof Map && (str(get(x, "url", "")).endsWith("ordinalValue") || str(get(x, "url", "")).endsWith("itemWeight"))
+        && isNum(get(x, "valueDecimal"))) {
+        return get(x, "valueDecimal");
+      }
+    }
+    for (Object p : list(c, "property")) {
+      if (p instanceof Map && in(get(p, "code"), List.of("itemWeight", "ordinalValue", "weight")) && isNum(get(p, "valueDecimal"))) {
+        return get(p, "valueDecimal");
+      }
+    }
+    return null;
+  }
+
+  static Object fixedValue(Object e) {
+    if (e instanceof Map) {
+      for (Map.Entry<String, Object> en : M(e).entrySet()) {
+        if (en.getKey().startsWith("fixed") || en.getKey().startsWith("pattern")) {
+          return en.getValue();
+        }
+      }
+    }
+    return null;
+  }
+
+  static Map<String, Object> normalize(Map<String, Object> sd) {
+    List<Map<String, Object>> all = new ArrayList<>(elements(sd, "snapshot"));
+    all.addAll(elements(sd, "differential"));
+    for (Map<String, Object> e : all) {
+      for (Map<String, Object> t : maps(e, "type")) {
+        for (String k : List.of("profile", "targetProfile")) {
+          if (t.get(k) instanceof String) {
+            t.put(k, listOf(t.get(k)));
+          }
+        }
+      }
+      Object b = e.get("binding");
+      if (T(b) && b instanceof Map && !M(b).containsKey("valueSet")) {
+        Object ref = or(get(or(get(b, "valueSetReference"), new LinkedHashMap<>()), "reference"), get(b, "valueSetUri"));
+        if (T(ref)) {
+          M(b).put("valueSet", ref);
+        }
+      }
+    }
+    foldOrphanSlices(sd);
+    return sd;
+  }
+
+  private static String sliceChoice(String prefix, String seg, String eid, Map<String, Map<String, Object>> byId) {
+    String[] p = partition(seg, ":");
+    String name = p[0];
+    String sl = p[2];
+    List<String> stems = new ArrayList<>();
+    for (int i = 1; i < name.length(); i++) {
+      if (isUpper(name.substring(i, i + 1)) && isLower(name.substring(0, 1))) {
+        stems.add(name.substring(0, i));
+      }
+    }
+    if (sl.isEmpty() || stems.isEmpty()) {
+      return seg;
+    }
+    Map<String, Object> el = byId.get(eid);
+    List<Object> codes = new ArrayList<>();
+    for (Map<String, Object> t : maps(el, "type")) {
+      codes.add(get(t, "code", ""));
+    }
+    String cap = codes.size() == 1 ? cap1(str(codes.get(0))) : "";
+    String typed = !cap.isEmpty() && name.endsWith(cap) ? name.substring(0, name.length() - cap.length()) : "";
+    String path = last(str(get(el, "path", "")), ".");
+    for (int j = stems.size() - 1; j >= 0; j--) {
+      String stem = stems.get(j);
+      String x = stem + "[x]";
+      boolean hit = (stem.equals(typed) && !byId.containsKey(rpartition(eid, ":")[0])) || path.equals(x);
+      if (!hit) {
+        for (String i : byId.keySet()) {
+          if (i.equals(prefix + "." + x) || i.startsWith(prefix + "." + x + ":") || i.startsWith(prefix + "." + x + ".")) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) {
+        return x + ":" + sl;
+      }
+    }
+    return seg;
+  }
+
+  private static List<String> rename(String eid, Map<String, Map<String, Object>> byId) {
+    List<String> segs = split(eid, ".");
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < segs.size(); i++) {
+      String seg = segs.get(i);
+      out.add(seg.contains(":") ? sliceChoice(String.join(".", out), seg, String.join(".", segs.subList(0, i + 1)), byId) : seg);
+    }
+    return out;
+  }
+
+  private static String dotted(List<String> x, int i, String seg) {
+    List<String> l = new ArrayList<>(x.subList(0, i));
+    l.add(seg);
+    return String.join(".", l);
+  }
+
+  private static List<String> fold(List<String> x, Set<String> orphan) {
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < x.size(); i++) {
+      String seg = x.get(i);
+      String head = split(seg, ":").get(0);
+      out.add(seg.contains(":") && orphan.contains(dotted(x, i, head)) ? head : seg);
+    }
+    return out;
+  }
+
+  static void foldOrphanSlices(Map<String, Object> sd) {
+    List<Map<String, Object>> els = new ArrayList<>();
+    for (Map<String, Object> e : elements(sd, "snapshot")) {
+      if (e.get("id") instanceof String) {
+        els.add(e);
+      }
+    }
+    Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+    for (Map<String, Object> e : els) {
+      byId.put((String) e.get("id"), e);
+    }
+    List<List<String>> first = new ArrayList<>();
+    for (Map<String, Object> e : els) {
+      first.add(rename((String) e.get("id"), byId));
+    }
+    Set<String> ids = new HashSet<>();
+    for (List<String> x : first) {
+      ids.add(String.join(".", x));
+    }
+    Map<String, Set<String>> slices = new LinkedHashMap<>();
+    for (List<String> x : first) {
+      for (int i = 0; i < x.size(); i++) {
+        String seg = x.get(i);
+        if (seg.contains(":")) {
+          slices.computeIfAbsent(dotted(x, i, split(seg, ":").get(0)), k -> new HashSet<>()).add(split(seg, ":").get(1));
+        }
+      }
+    }
+    Set<String> orphan = new HashSet<>();
+    for (Map.Entry<String, Set<String>> en : slices.entrySet()) {
+      if (!ids.contains(en.getKey()) && en.getValue().size() == 1) {
+        orphan.add(en.getKey());
+      }
+    }
+    for (int k = 0; k < els.size(); k++) {
+      List<String> y = fold(first.get(k), orphan);
+      if (!y.get(y.size() - 1).contains(":")) {
+        els.get(k).remove("sliceName");
+      }
+      els.get(k).put("id", String.join(".", y));
+    }
+    Set<String> fin = new HashSet<>();
+    for (Map<String, Object> e : els) {
+      fin.add((String) e.get("id"));
+    }
+    for (Map<String, Object> d : elements(sd, "differential")) {
+      if (d.get("id") instanceof String) {
+        List<String> x = fold(rename((String) d.get("id"), byId), orphan);
+        List<String> out = new ArrayList<>();
+        for (String seg : x) {
+          if (!seg.contains(":") && !fin.contains(dotted(out, out.size(), seg)) && isLower(head(seg, 1))) {
+            for (int i = seg.length() - 1; i > 0; i--) {
+              if (!isUpper(seg.substring(i, i + 1))) {
+                continue;
+              }
+              String stem = seg.substring(0, i);
+              String alt = null;
+              for (String a : List.of(stem + "[x]:" + seg, stem + "[x]")) {
+                if (fin.contains(dotted(out, out.size(), a))) {
+                  alt = a;
+                  break;
+                }
+              }
+              if (alt != null) {
+                seg = alt;
+                break;
+              }
+            }
+          }
+          out.add(seg);
+        }
+        d.put("id", String.join(".", out));
+      }
+    }
+  }
+
+  // ---------- after the Profile class in generate.py ----------
+
+  static Object enDisplay(Object c, Object res) {
+    if (!head(str(or(get(res, "language"), "en")), 2).equals("en")) {
+      for (Object x : list(c, "designation")) {
+        if (head(str(or(get(x, "language"), "")), 2).equals("en") && T(get(x, "value"))) {
+          Object d = get(x, "value");
+          if (T(d)) {
+            return d;
+          }
+          break;
+        }
+      }
+    }
+    return get(c, "display");
+  }
+
+  static Object enText(Object r, String key) {
+    Object under = get(r, "_" + key);
+    if (under instanceof Map) {
+      for (Object ext : list(or(under, new LinkedHashMap<>()), "extension")) {
+        Map<Object, Object> parts = new HashMap<>();
+        for (Object x : list(ext, "extension")) {
+          parts.put(get(x, "url"), x);
+        }
+        if (str(get(ext, "url", "")).endsWith("/translation")
+          && str(get(or(parts.get("lang"), new LinkedHashMap<>()), "valueCode", "")).startsWith("en")) {
+          return or(get(or(parts.get("content"), new LinkedHashMap<>()), "valueString"), get(r, key));
+        }
+      }
+    }
+    return get(r, key);
+  }
+
+  interface NodeFn {
+    void apply(Map<String, Object> n);
+  }
+
+  static void walkLeaves(Map<String, Object> n, NodeFn f) {
+    for (Map<String, Object> c : maps(n, "children")) {
+      if (T(c.get("children"))) {
+        walkLeaves(c, f);
+      } else {
+        f.apply(c);
+      }
+    }
+  }
+
+  static void walk(Map<String, Object> n, NodeFn f) {
+    f.apply(n);
+    for (Map<String, Object> c : maps(n, "children")) {
+      walk(c, f);
+    }
+  }
+
+  static List<Object> formValues(Map<String, Object> n) {
+    if (n.containsKey("fx")) {
+      return L(n.get("fx"));
+    }
+    if (T(n.get("exs"))) {
+      return L(n.get("exs"));
+    }
+    return T(n.get("ex")) ? listOf(n.get("ex")) : new ArrayList<>();
+  }
+
+  static Set<String> references(Object v) {
+    Set<String> out = new LinkedHashSet<>();
+    if (v instanceof List) {
+      for (Object x : L(v)) {
+        out.addAll(references(x));
+      }
+    } else if (v instanceof Map) {
+      if (get(v, "reference") instanceof String) {
+        out.add(sub("/_history/[^/]+$", "", (String) get(v, "reference")));
+      }
+      for (Object x : M(v).values()) {
+        out.addAll(references(x));
+      }
+    }
+    return out;
+  }
+
+  static List<Map<String, Object>> addresses(Object v) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    addresses(v, out);
+    return out;
+  }
+
+  private static void addresses(Object v, List<Map<String, Object>> out) {
+    if (v instanceof List) {
+      for (Object x : L(v)) {
+        addresses(x, out);
+      }
+    } else if (v instanceof Map) {
+      if (has(v, "line") || has(v, "city") || has(v, "district")) {
+        out.add(M(v));
+      }
+      for (Object x : M(v).values()) {
+        if (x instanceof Map || x instanceof List) {
+          addresses(x, out);
+        }
+      }
+    }
+  }
+
+  static String ownDisplay(Map<String, Object> c, Object lang) {
+    Object d = c.get("display");
+    return d instanceof String && str(or(lang, "en")).startsWith("en") && !search(CYRILLIC, (String) d) ? (String) d : null;
+  }
+
+  static List<Map<String, Object>> allCodings(Object v) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    allCodings(v, out);
+    return out;
+  }
+
+  private static void allCodings(Object v, List<Map<String, Object>> out) {
+    if (v instanceof List) {
+      for (Object x : L(v)) {
+        allCodings(x, out);
+      }
+    } else if (v instanceof Map) {
+      if (get(v, "code") instanceof String && get(v, "system") instanceof String) {
+        out.add(M(v));
+      }
+      for (Object x : M(v).values()) {
+        if (x instanceof Map || x instanceof List) {
+          allCodings(x, out);
+        }
+      }
+    }
+  }
+
+  private static BigInteger digits(String x) {
+    return isDigit(x) ? new BigInteger(x.codePoints().map(cp -> '0' + Character.digit(cp, 10)).collect(StringBuilder::new,
+      StringBuilder::appendCodePoint, StringBuilder::append).toString()) : BigInteger.ZERO;
+  }
+
+  /** semver_key as a comparator: numeric parts, then a pre-release (5.3.0-ballot) before its release (5.3.0). */
+  static int semverCompare(String a, String b) {
+    String[] pa = partition(a, "-");
+    String[] pb = partition(b, "-");
+    List<String> ma = split(pa[0], ".");
+    List<String> mb = split(pb[0], ".");
+    for (int i = 0; i < Math.min(ma.size(), mb.size()); i++) {
+      int c = digits(ma.get(i)).compareTo(digits(mb.get(i)));
+      if (c != 0) {
+        return c;
+      }
+    }
+    if (ma.size() != mb.size()) {
+      return Integer.compare(ma.size(), mb.size());
+    }
+    boolean ra = pa[2].isEmpty();
+    boolean rb = pb[2].isEmpty();
+    if (ra != rb) {
+      return ra ? 1 : -1;
+    }
+    if (ra) {
+      return 0;
+    }
+    List<String> xa = split(pa[2].replace("-", "."), ".");
+    List<String> xb = split(pb[2].replace("-", "."), ".");
+    for (int i = 0; i < Math.min(xa.size(), xb.size()); i++) {
+      String x = xa.get(i);
+      String y = xb.get(i);
+      int kx = isDigit(x) ? 0 : 1;
+      int ky = isDigit(y) ? 0 : 1;
+      if (kx != ky) {
+        return Integer.compare(kx, ky);
+      }
+      int c = kx == 0 ? digits(x).compareTo(digits(y)) : x.compareTo(y);
+      if (c != 0) {
+        return c;
+      }
+    }
+    return Integer.compare(xa.size(), xb.size());
+  }
+
+  static boolean truncated(Object vs) {
+    Object e = get(or(vs, new LinkedHashMap<>()), "expansion", new LinkedHashMap<>());
+    boolean unclosed = false;
+    for (Object x : list(e, "extension")) {
+      if (str(get(x, "url", "")).endsWith("valueset-unclosed") && T(get(x, "valueBoolean"))) {
+        unclosed = true;
+        break;
+      }
+    }
+    int n = flattenContains(list(e, "contains")).size();
+    Object count = null;
+    for (Object p : list(e, "parameter")) {
+      if (eq(get(p, "name"), "count")) {
+        count = get(p, "valueInteger");
+        break;
+      }
+    }
+    Object total = get(e, "total");
+    return (unclosed && !eq(total, (long) n)) || num(or(total, 0L)) > n || (!T(total) && count != null && n >= num(count));
+  }
+
+  static List<Map<String, Object>> additionalBindings(Map<String, Object> binding) {
+    List<Map<String, Object>> out = new ArrayList<>(maps(binding, "additional"));
+    for (Object x : list(binding, "extension")) {
+      String u = str(get(x, "url", ""));
+      if (u.endsWith("/elementdefinition-maxValueSet") || u.endsWith("/elementdefinition-minValueSet")) {
+        Object vs = or(get(x, "valueCanonical"), get(x, "valueUri"), get(or(get(x, "valueReference"), new LinkedHashMap<>()), "reference"));
+        if (T(vs)) {
+          out.add(dict("purpose", last(u, "-").contains("max") ? "maximum" : "minimum", "valueSet", vs));
+        }
+      } else if (u.equals("http://hl7.org/fhir/tools/StructureDefinition/additional-binding")) {
+        Map<String, Object> a = new LinkedHashMap<>();
+        for (Object p : list(x, "extension")) {
+          Object k = get(p, "url");
+          Object v = choice(M(p), "value");
+          if (eq(k, "usage")) {
+            ((List<Object>) a.computeIfAbsent("usage", z -> new ArrayList<>())).add(v);
+          } else if (in(k, List.of("purpose", "valueSet", "documentation", "shortDoco", "any"))) {
+            a.put((String) k, v);
+          }
+        }
+        out.add(a);
+      }
+    }
+    return out;
+  }
+
+  static Object choice(Map<String, Object> o, String key) {
+    if (o.containsKey(key)) {
+      return o.get(key);
+    }
+    for (Map.Entry<String, Object> en : o.entrySet()) {
+      String k = en.getKey();
+      if (k.startsWith(key) && isUpper(head(k.substring(key.length()), 1))) {
+        return en.getValue();
+      }
+    }
+    return null;
+  }
+
+  static List<Map<String, Object>> codingsIn(Object v) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    codingsIn(v, out);
+    return out;
+  }
+
+  private static void codingsIn(Object v, List<Map<String, Object>> out) {
+    if (v instanceof List) {
+      for (Object x : L(v)) {
+        codingsIn(x, out);
+      }
+    } else if (v instanceof Map) {
+      if (get(v, "code") instanceof String && get(v, "system") instanceof String) {
+        out.add(M(v));
+      }
+      for (String k : List.of("coding", "concept", "valueCodeableConcept", "valueCoding", "code")) {
+        Object x = get(v, k);
+        if (x instanceof Map || x instanceof List) {
+          codingsIn(x, out);
+        }
+      }
+    }
+  }
+
+  static List<Map<String, Object>> flattenConcepts(Object cs) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (Map<String, Object> c : maps(cs)) {
+      out.add(c);
+      out.addAll(flattenConcepts(get(c, "concept", new ArrayList<>())));
+    }
+    return out;
+  }
+
+  static List<Map<String, Object>> flattenContains(Object cs) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (Map<String, Object> c : maps(cs)) {
+      out.add(c);
+      out.addAll(flattenContains(get(c, "contains", new ArrayList<>())));
+    }
+    return out;
+  }
+
+  static boolean unusable(Map<String, Object> c) {
+    if (T(c.get("abstract")) || T(c.get("inactive"))) {
+      return true;
+    }
+    for (Object p : list(c, "property")) {
+      Object code = get(p, "code");
+      if (in(code, List.of("notSelectable", "abstract", "inactive")) && T(get(p, "valueBoolean"))) {
+        return true;
+      }
+      if (eq(code, "deprecated") && T(or(get(p, "valueDateTime"), get(p, "valueBoolean")))) {
+        return true;
+      }
+      if (eq(code, "status") && List.of("deprecated", "retired", "inactive").contains(lower(str(or(get(p, "valueCode"), get(p, "valueString"), ""))))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static List<Object> asListOf(Object v) {
+    return v instanceof List ? L(v) : v == null ? new ArrayList<>() : listOf(v);
+  }
+
+  // ---------- fmt ----------
+
+  static final Map<Object, Object> NO_CODES = Collections.emptyMap();
+
+  private static String s(Object o) {
+    return o == null ? null : o instanceof String ? (String) o : str(o);
+  }
+
+  private static String joinFmt(String sep, Iterable<?> xs, Map<Object, Object> codes) {
+    List<String> parts = new ArrayList<>();
+    for (Object x : xs) {
+      String f = fmt(x, codes);
+      if (T(f)) {
+        parts.add(f);
+      }
+    }
+    return String.join(sep, parts);
+  }
+
+  private static String joinTruthyObj(String sep, List<Object> xs) {
+    List<String> parts = new ArrayList<>();
+    for (Object x : xs) {
+      if (T(x)) {
+        parts.add(str(x));
+      }
+    }
+    return String.join(sep, parts);
+  }
+
+  static String fmt(Object v) {
+    return fmt(v, null);
+  }
+
+  static String fmt(Object v, Map<Object, Object> codes) {
+    if (!T(codes)) {
+      codes = NO_CODES;
+    }
+    if (v == null) {
+      return "";
+    }
+    if (v instanceof Boolean) {
+      return (Boolean) v ? "true" : "false";
+    }
+    if (v instanceof Number) {
+      return str(v);
+    }
+    if (v instanceof String) {
+      String sv = (String) v;
+      if (match("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d", sv) != null) {
+        return slice(sv, 0, 10) + " " + slice(sv, 11, 16);
+      }
+      if (match("^\\d\\d:\\d\\d:\\d\\d$", sv) != null) {
+        return slice(sv, 0, 5);
+      }
+      if (sv.startsWith("<div")) {
+        return strip(sub("\\s+", " ", unescape(sub("<[^>]+>", " ", sv))));
+      }
+      return T(codes.get(sv)) ? s(codes.get(sv)) : sv;
+    }
+    if (v instanceof List) {
+      return joinFmt(", ", L(v), codes);
+    }
+    Map<String, Object> m = M(v);
+    boolean anyValue = false;
+    for (String k : m.keySet()) {
+      if (k.startsWith("value")) {
+        anyValue = true;
+        break;
+      }
+    }
+    if (m.containsKey("url") && (m.containsKey("extension") || anyValue)) {
+      Object val = null;
+      for (Map.Entry<String, Object> en : m.entrySet()) {
+        if (en.getKey().startsWith("value")) {
+          val = en.getValue();
+          break;
+        }
+      }
+      if (val != null) {
+        return fmt(val, codes);
+      }
+      return joinFmt(", ", list(m, "extension"), codes);
+    }
+    if (m.containsKey("low") || m.containsKey("high")) {
+      Object lo = or(m.get("low"), new LinkedHashMap<>());
+      Object hi = or(m.get("high"), new LinkedHashMap<>());
+      if (T(lo) && T(hi) && eq(or(get(lo, "unit"), get(lo, "code")), or(get(hi, "unit"), get(hi, "code")))) {
+        return str(get(lo, "value", "")) + " - " + fmt(hi, codes);
+      }
+      if (T(lo) && T(hi)) {
+        return or(fmt(lo, codes), "...") + " - " + or(fmt(hi, codes), "...");
+      }
+      return T(lo) ? "from " + fmt(lo, codes) : "up to " + fmt(hi, codes);
+    }
+    if (m.containsKey("repeat") || m.containsKey("event")) {
+      return fmtTiming(m, codes);
+    }
+    if (m.containsKey("availableTime") || m.containsKey("notAvailableTime")) {
+      List<String> out = new ArrayList<>();
+      for (Object t : list(m, "availableTime")) {
+        List<String> ends = new ArrayList<>();
+        for (String k : List.of("availableStartTime", "availableEndTime")) {
+          if (has(t, k)) {
+            ends.add(fmt(get(t, k)));
+          }
+        }
+        List<String> days = new ArrayList<>();
+        for (Object d : list(t, "daysOfWeek")) {
+          days.add((String) d);
+        }
+        out.add(joinTruthy(" ", List.of(String.join(", ", days), T(get(t, "allDay")) ? "all day" : String.join("-", ends))));
+      }
+      return String.join("; ", out);
+    }
+    if (m.containsKey("who") && m.containsKey("when")) {
+      return joinTruthy(", ", Arrays.asList(fmt(m.get("type"), codes), fmt(m.get("who"), codes), fmt(m.get("when"))));
+    }
+    if (m.containsKey("currency") && m.containsKey("value")) {
+      return str(m.get("value")) + " " + str(m.get("currency"));
+    }
+    if (m.get("type") instanceof String && m.containsKey("amount")) {
+      Object t = codes.get(m.get("type"));
+      return (T(t) ? str(t) : (String) m.get("type")) + ": " + fmt(m.get("amount"), codes);
+    }
+    if (m.containsKey("dimensions") && (m.containsKey("origin") || m.containsKey("data"))) {
+      int n = splitWs(str(get(m, "data", ""))).size();
+      String step = m.containsKey("period") ? str(m.get("period")) + " ms"
+        : m.containsKey("interval") ? str(m.get("interval")) + " " + str(get(m, "intervalUnit", "ms")) : "";
+      return joinTruthy(", ", List.of(n != 0 ? n + " samples" : "samples", !step.isEmpty() ? "every " + step : "",
+        num(get(m, "dimensions", 1L)) > 1 ? str(m.get("dimensions")) + " channels" : ""));
+    }
+    if (m.containsKey("contentType") || m.containsKey("data") || (m.containsKey("url") && (m.containsKey("title")
+      || Set.of("url", "size", "hash", "creation", "language", "height", "width", "frames", "duration", "pages").containsAll(m.keySet())))) {
+      return s(or(m.get("title"), m.get("url"), get(m, "contentType", "")));
+    }
+    if (m.containsKey("telecom") && (m.containsKey("name") || m.containsKey("purpose") || m.containsKey("organization"))) {
+      return joinTruthy(", ", Arrays.asList(or(fmt(m.get("name"), codes), fmt(m.get("purpose"), codes)), fmt(m.get("telecom"), codes)));
+    }
+    if (m.containsKey("concept") || (m.containsKey("reference") && m.get("reference") instanceof Map)) {
+      return or(fmt(m.get("concept"), codes), fmt(m.get("reference"), codes));
+    }
+    boolean asNeeded = false;
+    for (String k : m.keySet()) {
+      if (k.startsWith("asNeeded")) {
+        asNeeded = true;
+        break;
+      }
+    }
+    if (m.containsKey("coding") || (m.get("text") instanceof String && m.size() <= 2 && !asNeeded)) {
+      if (T(m.get("text"))) {
+        return s(enText(m, "text"));
+      }
+      Object c = null;
+      for (Object x : list(m, "coding")) {
+        if (codes.containsKey(get(x, "code"))) {
+          c = x;
+          break;
+        }
+      }
+      if (c == null) {
+        c = ((List<Object>) or(m.get("coding"), listOf(new LinkedHashMap<>()))).get(0);
+      }
+      return s(or(codes.get(get(c, "code")), get(c, "display"), get(c, "code", "")));
+    }
+    if (m.containsKey("code") && m.containsKey("system") && !m.containsKey("value")) {
+      return s(or(codes.get(m.get("code")), m.get("display"), m.get("code")));
+    }
+    if (m.get("system") instanceof String && CONTACT_SYSTEMS.contains(m.get("system")) && !m.containsKey("code")) {
+      return s(or(m.get("value"), joinTruthyObj(" ", Arrays.asList(m.get("use"), m.get("system")))));
+    }
+    if (m.get("code") instanceof Map && m.containsKey("value")) {
+      return strip(fmt(m.get("code"), codes) + ": " + fmt(m.get("value"), codes), ": ");
+    }
+    if (m.containsKey("value") && (m.containsKey("unit") || m.get("code") instanceof String)) {
+      String word = !T(m.get("unit")) && eq(m.get("system"), "http://unitsofmeasure.org") ? UNIT_WORDS.get(m.get("code")) : null;
+      if (T(word)) {
+        return str(get(m, "comparator", "")) + str(m.get("value")) + " " + word + (eq(m.get("value"), 1L) ? "" : "s");
+      }
+      return strip(str(get(m, "comparator", "")) + str(m.get("value")) + " " + str(or(m.get("unit"), get(m, "code", ""))));
+    }
+    if (m.containsKey("lowNumerator") || m.containsKey("highNumerator")) {
+      String lo = fmt(m.get("lowNumerator"));
+      String hi = fmt(m.get("highNumerator"));
+      String n = T(lo) && T(hi) && partition(lo, " ")[2].equals(partition(hi, " ")[2]) ? partition(lo, " ")[0] + "-" + hi
+        : T(lo) && T(hi) ? lo + "-" + hi : T(lo) ? lo + " or more" : "up to " + hi;
+      String den = fmt(m.get("denominator"));
+      return T(den) ? n + " / " + den : n;
+    }
+    if (m.containsKey("numerator")) {
+      String den = fmt(m.get("denominator"));
+      return T(den) ? fmt(m.get("numerator")) + " / " + den : fmt(m.get("numerator"));
+    }
+    if (m.containsKey("start") || m.containsKey("end")) {
+      if (T(m.get("end"))) {
+        return T(m.get("start")) ? fmt(m.get("start")) + " to " + fmt(m.get("end")) : "until " + fmt(m.get("end"));
+      }
+      return "since " + fmt(m.get("start"));
+    }
+    if (m.containsKey("value")) {
+      return (m.get("comparator") instanceof String ? (String) m.get("comparator") : "") + fmt(m.get("value"));
+    }
+    if (m.containsKey("display") || m.containsKey("reference")) {
+      return s(or(m.get("display"), get(m, "reference", "")));
+    }
+    if (m.containsKey("family") || m.containsKey("given")) {
+      if (T(m.get("text"))) {
+        return s(m.get("text"));
+      }
+      List<Object> parts = new ArrayList<>(list(m, "prefix"));
+      parts.addAll(list(m, "given"));
+      parts.add(get(m, "family", ""));
+      parts.addAll(list(m, "suffix"));
+      return joinTruthyObj(" ", parts);
+    }
+    boolean addr = false;
+    for (String k : List.of("line", "city", "district", "postalCode")) {
+      if (m.containsKey(k)) {
+        addr = true;
+      }
+    }
+    if (addr || (ADDRESS_KEYS.containsAll(m.keySet()) && (m.get("text") instanceof String || m.containsKey("country") || m.containsKey("state")))) {
+      if (T(m.get("text"))) {
+        return s(m.get("text"));
+      }
+      List<Object> parts = new ArrayList<>(list(m, "line"));
+      for (String k : List.of("city", "district", "state", "postalCode", "country")) {
+        if (m.get(k) instanceof String) {
+          parts.add(or(codes.get(m.get(k)), m.get(k)));
+        }
+      }
+      return joinTruthyObj(", ", parts);
+    }
+    if (m.containsKey("div")) {
+      return fmt(m.get("div"));
+    }
+    if (m.get("resourceType") instanceof String) {
+      return m.get("id") instanceof String ? m.get("resourceType") + "/" + m.get("id") : (String) m.get("resourceType");
+    }
+    if (m.containsKey("doseAndRate") || asNeeded || (m.containsKey("timing") && (m.containsKey("route") || m.containsKey("sequence")))) {
+      Map<String, Object> d = new LinkedHashMap<>();
+      for (Map.Entry<String, Object> en : m.entrySet()) {
+        String k = en.getKey();
+        if (!k.equals("sequence") && !((k.equals("asNeeded") || k.equals("asNeededBoolean")) && Boolean.FALSE.equals(en.getValue()))) {
+          d.put(k, en.getValue());
+        }
+      }
+      for (String k : List.of("asNeeded", "asNeededBoolean")) {
+        if (Boolean.TRUE.equals(d.get(k))) {
+          d.put(k, "as needed");
+        }
+      }
+      if (T(d.get("asNeededFor"))) {
+        d.remove("asNeeded");
+        d.put("asNeededFor", "as needed for " + joinFmt(" or ", asIterable(d.get("asNeededFor")), codes));
+      }
+      if (T(d.get("asNeededCodeableConcept"))) {
+        d.put("asNeededCodeableConcept", "as needed for " + fmt(d.get("asNeededCodeableConcept"), codes));
+      }
+      if (T(d.get("doseAndRate"))) {
+        List<Object> dr = new ArrayList<>();
+        for (Object x : asIterable(d.get("doseAndRate"))) {
+          List<String> ps = new ArrayList<>();
+          for (Map.Entry<String, Object> en : M(x).entrySet()) {
+            String k = en.getKey();
+            if (k.startsWith("dose") || k.startsWith("rate")) {
+              ps.add(T(get(x, "type")) ? fmt(en.getValue(), codes) + " (" + fmt(get(x, "type"), codes) + ")" : fmt(en.getValue(), codes));
+            }
+          }
+          dr.add(joinTruthy(", ", ps));
+        }
+        d.put("doseAndRate", dr);
+      }
+      m = d;
+    }
+    List<String> parts = new ArrayList<>();
+    for (Map.Entry<String, Object> en : m.entrySet()) {
+      String k = en.getKey();
+      if (List.of("id", "extension", "modifierExtension", "url", "resourceType").contains(k)) {
+        continue;
+      }
+      Object x = en.getValue();
+      parts.add(x instanceof Boolean ? humanize(sub("Boolean$", "", k)) + ": " + fmt(x) : fmt(x, codes));
+    }
+    String out = joinTruthy(", ", parts);
+    if (len(out) <= 200) {
+      return out;
+    }
+    return rpartitionHead(slice(out, 0, 200)) + " ...";
+  }
+
+  /** s.rsplit(' ', 1)[0]. */
+  private static String rpartitionHead(String s) {
+    int i = s.lastIndexOf(' ');
+    return i < 0 ? s : s.substring(0, i);
+  }
+
+  private static List<Object> asIterable(Object v) {
+    if (v instanceof List) {
+      return L(v);
+    }
+    if (v instanceof Map) {
+      return new ArrayList<>(M(v).keySet());
+    }
+    if (v instanceof String) {
+      List<Object> l = new ArrayList<>();
+      ((String) v).codePoints().forEach(cp -> l.add(new String(Character.toChars(cp))));
+      return l;
+    }
+    return new ArrayList<>();
+  }
+
+  private static String fmtTiming(Map<String, Object> v, Map<Object, Object> codes) {
+    Object r = or(v.get("repeat"), new LinkedHashMap<>());
+    List<String> parts = new ArrayList<>();
+    if (T(v.get("code"))) {
+      parts.add(fmt(v.get("code"), codes));
+    }
+    if (has(r, "frequency") || has(r, "period")) {
+      Object f = get(r, "frequency", 1L);
+      Object per = get(r, "period", 1L);
+      Object unitO = UNIT_WORDS.containsKey(get(r, "periodUnit")) ? UNIT_WORDS.get(get(r, "periodUnit")) : get(r, "periodUnit", "");
+      String times;
+      if (T(get(r, "frequencyMax")) && !eq(get(r, "frequencyMax"), f)) {
+        times = str(f) + "-" + str(get(r, "frequencyMax")) + " times";
+      } else {
+        times = isNum(f) && num(f) == 1 ? "once" : isNum(f) && num(f) == 2 ? "twice" : str(f) + " times";
+      }
+      String every;
+      if (!T(unitO)) {
+        every = "";
+      } else {
+        String unit = str(unitO);
+        if (T(get(r, "periodMax")) && !eq(get(r, "periodMax"), per)) {
+          every = "every " + str(per) + "-" + str(get(r, "periodMax")) + " " + unit + "s";
+        } else if (eq(per, 1L)) {
+          every = (List.of("a", "e", "i", "o", "u", "h").contains(head(unit, 1)) ? "an" : "a") + " " + unit;
+        } else {
+          every = "every " + str(per) + " " + unit + "s";
+        }
+      }
+      parts.add(strip(times + " " + every));
+    }
+    if (T(get(r, "duration"))) {
+      Object unit = UNIT_WORDS.containsKey(get(r, "durationUnit")) ? UNIT_WORDS.get(get(r, "durationUnit")) : get(r, "durationUnit", "");
+      parts.add(strip("for " + str(get(r, "duration")) + (T(get(r, "durationMax")) ? "-" + str(get(r, "durationMax")) : "") + " " + str(unit)
+        + (eq(get(r, "duration"), 1L) && !T(get(r, "durationMax")) ? "" : "s")));
+    }
+    if (T(get(r, "count"))) {
+      Object c = get(r, "count");
+      parts.add(T(get(r, "countMax")) && !eq(get(r, "countMax"), c) ? str(c) + "-" + str(get(r, "countMax")) + " times in total"
+        : eq(c, 1L) ? "once in total" : str(c) + " times in total");
+    }
+    if (T(get(r, "timeOfDay"))) {
+      parts.add("at " + fmt(get(r, "timeOfDay"), codes));
+    }
+    if (T(get(r, "dayOfWeek"))) {
+      List<String> days = new ArrayList<>();
+      for (Object d : asIterable(get(r, "dayOfWeek"))) {
+        days.add((String) d);
+      }
+      parts.add("on " + String.join(", ", days));
+    }
+    if (T(get(r, "when"))) {
+      parts.add(fmt(get(r, "when"), codes));
+    }
+    Object b = or(get(r, "boundsDuration"), new LinkedHashMap<>());
+    if (get(b, "value") != null && T(UNIT_WORDS.get(get(b, "code")))) {
+      parts.add("for " + str(get(b, "value")) + " " + UNIT_WORDS.get(get(b, "code")) + (eq(get(b, "value"), 1L) ? "" : "s"));
+    } else if (T(b)) {
+      parts.add("for " + fmt(b, codes));
+    }
+    for (String k : List.of("boundsPeriod", "boundsRange")) {
+      if (T(get(r, k))) {
+        parts.add(fmt(get(r, k), codes));
+      }
+    }
+    if (T(v.get("event"))) {
+      parts.add(fmt(v.get("event"), codes));
+    }
+    return joinTruthy(", ", parts);
+  }
+}

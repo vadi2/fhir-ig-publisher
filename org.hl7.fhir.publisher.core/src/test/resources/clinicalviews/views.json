@@ -1,0 +1,26 @@
+{
+  "titlePrefix": "WEST-A ",
+  "guideName": "WEST-A test guide",
+  "igUrl": "https://example.org/ig/",
+  "languages": ["Swedish", "English"],
+  "profiles": {
+    "west-a-heart-rate": {"labels": {"Observation.effective[x]": "Measured at"}, "hide": ["Observation.performer"]}
+  },
+  "views": [
+    {
+      "id": "triage-vitals",
+      "title": "Triage vitals",
+      "kind": "use-case",
+      "profile": "west-a-heart-rate",
+      "profiles": {"west-a-heart-rate": {"labels": {"Observation.subject": "Patient"}}},
+      "sections": [
+        {"label": "Heart rate", "include": ["Observation.value[x]:valueQuantity", "Observation.effective[x]"],
+         "subgroups": [{"label": "Timing", "ids": ["Observation.effective[x]"], "collapsed": true}]},
+        {"label": "Code", "include": ["Observation.code"], "hoist": true},
+        {"label": "Patient", "element": "Observation.subject", "link": true, "desc": "Who was measured"},
+        {"label": "Consciousness", "from": "west-a-consciousness", "include": ["Observation.value[x]"], "collapsed": true}
+      ],
+      "coverage": ["west-a-consciousness"]
+    }
+  ]
+}

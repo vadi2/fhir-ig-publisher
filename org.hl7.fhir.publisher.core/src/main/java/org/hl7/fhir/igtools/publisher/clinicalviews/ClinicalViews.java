@@ -1,0 +1,539 @@
+package org.hl7.fhir.igtools.publisher.clinicalviews;
+
+import static org.hl7.fhir.igtools.publisher.clinicalviews.Fhir.*;
+import static org.hl7.fhir.igtools.publisher.clinicalviews.Py.*;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+
+import org.hl7.fhir.exceptions.FHIRException;
+import org.hl7.fhir.utilities.json.model.JsonObject;
+import org.hl7.fhir.utilities.json.parser.JsonParser;
+
+/**
+ * Clinician-facing views of an IG's profiles: for each profile, the elements as a data table, mind map and form
+ * preview, read from the publisher's output folder. Builds the data the clinical views script renders.
+ */
+@SuppressWarnings("unchecked")
+public class ClinicalViews {
+
+  private final Path folder;
+  private final List<Path> packageDirs = new ArrayList<>();
+  private final Map<String, Object> manifest;
+  private final Map<String, Object> expansions;
+  private final List<String> warnings = new ArrayList<>();
+
+  /**
+   * @param folder the publisher output (or temp) folder holding the StructureDefinition-*.json and other resources
+   * @param packageDirs FHIR package caches to read dependency packages from
+   * @param manifest the IG's package manifest (name, version, title), or null
+   * @param expansions a Bundle of ValueSet expansions, or null
+   */
+  public ClinicalViews(File folder, List<File> packageDirs, JsonObject manifest, JsonObject expansions) {
+    this.folder = folder.toPath();
+    for (File f : packageDirs) {
+      this.packageDirs.add(f.toPath());
+    }
+    this.manifest = manifest == null ? null : M(fromJson(manifest));
+    this.expansions = expansions == null ? null : M(fromJson(expansions));
+  }
+
+  /** The models and meta of every view: {"models":[...],"meta":{...}}. */
+  public JsonObject build(JsonObject config) {
+    Map<String, Object> cfg = config == null ? new LinkedHashMap<>() : M(fromJson(config));
+    Build b = new Build(folder, str(get(cfg, "titlePrefix", "")), packageDirs, manifest, expansions, warnings);
+    List<Map<String, Object>> views = new ArrayList<>();
+    for (Map<String, Object> v : maps(cfg, "views")) {
+      views.add(with(v, "featured", true, "kind", get(v, "kind", "profile")));
+    }
+    boolean auto = T(get(cfg, "autoProfiles", true));
+    if (auto) {
+      java.util.Set<Object> curated = new java.util.HashSet<>();
+      for (Map<String, Object> v : views) {
+        curated.add(v.get("id"));
+      }
+      for (Map<String, Object> v : views) {
+        if (!eq(v.get("kind"), "use-case")) {
+          curated.add(v.get("profile"));
+        }
+      }
+      List<Map<String, Object>> sds = new ArrayList<>(b.sds.values());
+      sds.sort((x, y) -> {
+        int c = str(get(x, "type", "")).compareTo(str(get(y, "type", "")));
+        return c != 0 ? c : str(or(x.get("title"), get(x, "name", ""))).compareTo(str(or(y.get("title"), get(y, "name", ""))));
+      });
+      for (Map<String, Object> sd : sds) {
+        if (eq(sd.get("derivation"), "constraint") && eq(sd.get("kind"), "resource") && !T(sd.get("abstract"))
+          && !curated.contains(sd.get("id")) && sd.containsKey("snapshot")) {
+          views.add(autoView(b, sd));
+        }
+      }
+    }
+    List<Object> models = new ArrayList<>();
+    if (views.isEmpty() && !auto) {
+      throw new FHIRException("no curated views, and automatic views are off");
+    }
+    for (Map<String, Object> v : views) {
+      models.add(buildView(b, v, cfg.get("profiles")));
+    }
+    Map<String, Object> pkg = b.pkg;
+    Object guide = or(cfg.get("guideName"), b.ig.get("title"), b.ig.get("name"), pkg.get("title"), get(pkg, "name", "this guide"));
+    Map<String, Object> meta = new LinkedHashMap<>();
+    meta.put("title", T(cfg.get("title")) ? cfg.get("title") : str(guide) + " clinical views");
+    meta.put("intro", get(cfg, "intro", ""));
+    meta.put("guideName", guide);
+    meta.put("languages", get(cfg, "languages", new ArrayList<>()));
+    meta.put("igUrl", T(cfg.get("igUrl")) ? rstrip(str(cfg.get("igUrl")), "/") + "/" : "");
+    meta.put("igVersion", or(pkg.get("version"), get(b.ig, "version", "")));
+    return (JsonObject) toJson(dict("models", models, "meta", meta));
+  }
+
+  /** Messages about what could not be read or placed, from the last build. */
+  public List<String> warnings() {
+    return warnings;
+  }
+
+  static Map<String, Object> autoView(Build b, Map<String, Object> sd) {
+    Object t = sd.get("type");
+    String typ = T(t) ? str(t) : split(str(elements(sd, "snapshot").get(0).get("path")), ".").get(0);
+    StringBuilder caps = new StringBuilder();
+    typ.codePoints().forEach(cp -> {
+      if (isUpper(new String(Character.toChars(cp)))) {
+        caps.appendCodePoint(cp);
+      }
+    });
+    String title = b.shortTitle(str(or(sd.get("title"), sd.get("name"))));
+    String icon = len(caps.toString()) > 1 ? Py.head(caps.toString(), 2) : Py.head(typ, 2);
+    return dict("id", sd.get("id"), "title", title, "sub", typ, "kind", "profile", "icon", icon, "profile", sd.get("id"), "concept", title);
+  }
+
+  static Map<String, Object> buildView(Build b, Map<String, Object> view, Object shared) {
+    Map<String, Profile> profiles = new LinkedHashMap<>();
+    java.util.function.Function<String, Profile> prof = pid -> {
+      Profile hit = profiles.get(pid);
+      if (hit != null) {
+        return hit;
+      }
+      Map<String, Object> cfg = new LinkedHashMap<>(M(get(or(shared, new LinkedHashMap<>()), pid, new LinkedHashMap<>())));
+      for (Map.Entry<String, Object> en : M(get(get(view, "profiles", new LinkedHashMap<>()), pid, new LinkedHashMap<>())).entrySet()) {
+        String k = en.getKey();
+        Object v = en.getValue();
+        if (v instanceof Map && cfg.get(k) instanceof Map) {
+          Map<String, Object> m = new LinkedHashMap<>(M(cfg.get(k)));
+          m.putAll(M(v));
+          v = m;
+        } else if (v instanceof List && cfg.get(k) instanceof List) {
+          List<Object> l = new ArrayList<>(L(cfg.get(k)));
+          for (Object x : L(v)) {
+            if (!in(x, L(cfg.get(k)))) {
+              l.add(x);
+            }
+          }
+          v = l;
+        }
+        cfg.put(k, v);
+      }
+      Profile p = new Profile(b, pid, cfg, null);
+      profiles.put(pid, p);
+      return p;
+    };
+    String viewProfile = (String) view.get("profile");
+    Profile main = prof.apply(viewProfile);
+    List<Object> sections = new ArrayList<>();
+    Map<Id, Profile> owner = new HashMap<>();
+    java.util.function.BiConsumer<Map<String, Object>, Profile> own = (n, p) -> walk(n, x -> owner.putIfAbsent(new Id(x), p));
+    if (!T(view.get("sections"))) {
+      String root = Profile.id(main.els.get(0));
+      for (Map<String, Object> e : main.children(root)) {
+        if (main.visible(e)) {
+          Map<String, Object> n = main.node(Profile.id(e));
+          main.pruneFx(n, new java.util.HashSet<>());
+          sections.add(n);
+          own.accept(n, main);
+          if (!T(n.get("children"))) {
+            for (Map<String, Object> x : main.leafExtensions(Profile.id(e), false)) {
+              main.pruneFx(x, new java.util.HashSet<>());
+              sections.add(x);
+              own.accept(x, main);
+            }
+          }
+        }
+      }
+    }
+    for (Map<String, Object> s : maps(view, "sections")) {
+      Profile p = prof.apply(str(get(s, "from", viewProfile)));
+      if (p != main && !T(s.get("element")) && !T(p.cfg.get("example"))) {
+        // no linking element: an instance that references the main example, or none
+        String target = main.exampleRef;
+        String ref = null;
+        for (String r : b.instancesOf(str(p.sd.get("url")))) {
+          boolean found = false;
+          if (T(target)) {
+            for (String u : references(b.instance(r))) {
+              Map<String, Object> x = b.findInstance(u, b.instance(r));
+              if (x != null && (str(x.get("resourceType")) + "/" + str(x.get("id"))).equals(target)) {
+                found = true;
+                break;
+              }
+            }
+          }
+          if (found) {
+            ref = r;
+            break;
+          }
+        }
+        p.example = T(ref) ? b.instance(ref) : null;
+        p.exampleRef = ref;
+      }
+      if (p != main && T(s.get("element")) && !T(p.cfg.get("example"))) {
+        // the instance the main example points to, so every section shows one consistent record
+        String element = str(s.get("element"));
+        List<Object> vals = T(main.example) ? main.resolve(listOf(main.example), Profile.pathSegs(element), Profile.root(element)) : new ArrayList<>();
+        List<Object> refs = new ArrayList<>();
+        for (Object v : vals) {
+          if (v instanceof Map) {
+            Object r = get(v, "reference", get(v, "valueReference"));
+            refs.add(r instanceof Map ? get(r, "reference") : r);
+          }
+        }
+        Object rtype = p.sd.get("type");
+        String ref = null;
+        for (Object r : refs) {
+          if (!(r instanceof String)) {
+            continue;
+          }
+          String rs = (String) r;
+          boolean ok = false;
+          if (rs.startsWith("#")) {
+            for (Object c : asListOf(main.example.get("contained"))) {
+              if (c instanceof Map && eq(get(c, "id"), rs.substring(1)) && eq(get(c, "resourceType"), rtype)) {
+                ok = true;
+                break;
+              }
+            }
+          } else {
+            ok = eq(get(or(b.findInstance(rs, main.example), new LinkedHashMap<>()), "resourceType"), rtype);
+          }
+          if (ok) {
+            ref = rs;
+            break;
+          }
+        }
+        if (T(ref) && ref.startsWith("#")) {
+          p.example = null;
+          for (Object c : asListOf(main.example.get("contained"))) {
+            if (c instanceof Map && eq(get(c, "id"), ref.substring(1))) {
+              p.example = with(M(c), "contained", get(main.example, "contained", new ArrayList<>()), "language",
+                or(get(c, "language"), main.example.get("language")));
+              break;
+            }
+          }
+          if (T(p.example)) {
+            b.copies.put(new Id(p.example), main.example);
+          }
+          p.exampleRef = T(p.example) ? main.exampleRef : null;
+        } else {
+          p.example = T(ref) ? b.findInstance(ref, main.example) : null;
+          p.exampleRef = T(p.example) ? str(p.example.get("resourceType")) + "/" + str(p.example.get("id")) : null;
+        }
+      }
+      List<Object> nodes = new ArrayList<>();
+      for (Object i : list(s, "include")) {
+        Map<String, Object> n = p.node(str(i));
+        own.accept(n, p);
+        n.put("card", p.effectiveCard(str(i), !T(s.get("from")) && s.get("element") != null ? str(s.get("element")) : null));
+        if (T(s.get("hoist")) && eq(n.get("type"), "group") && T(n.get("children"))) {
+          nodes.addAll(L(n.get("children")));
+        } else {
+          nodes.add(n);
+        }
+      }
+      Object anchorO = s.get("element");
+      if (!T(anchorO)) {
+        anchorO = T(s.get("hoist")) && list(s, "include").size() == 1 ? list(s, "include").get(0) : null;
+      }
+      Map<String, Object> sec;
+      Profile ap = null;
+      if (T(anchorO)) {
+        String anchor = str(anchorO);
+        ap = T(s.get("element")) ? main : p;
+        Map<String, Object> e = ap.byId.get(anchor);
+        if (e == null) {
+          throw new FHIRException(anchor + " is not an element of " + ap.pid);
+        }
+        ap.used.add(anchor);
+        sec = new LinkedHashMap<>();
+        sec.put("label", s.get("label"));
+        sec.put("type", T(s.get("link")) ? "link" : "group");
+        sec.put("card", str(e.get("min")) + ".." + str(e.get("max")));
+        sec.put("path", anchor);
+        Object desc = s.get("desc");
+        if (!T(desc)) {
+          desc = ap.descs.get(anchor);
+        }
+        if (!T(desc)) {
+          desc = plain(get(e, "short", ""));
+        }
+        sec.put("desc", desc);
+        if (T(e.get("mustSupport"))) {
+          sec.put("ms", true);
+        }
+        if (T(s.get("link"))) {
+          LinkedHashSet<String> names = new LinkedHashSet<>();
+          for (Map<String, Object> ty : maps(e, "type")) {
+            for (Object t : list(ty, "targetProfile")) {
+              names.add(b.titleFor(str(t)));
+            }
+          }
+          String joined = String.join(" / ", names);
+          sec.put("target", !joined.isEmpty() ? joined : b.titleFor(str(p.sd.get("url"))));
+        }
+      } else {
+        sec = dict("label", s.get("label"), "type", "group", "card", s.get("card"), "desc", get(s, "desc", ""));
+      }
+      if (!nodes.isEmpty()) {
+        sec.put("children", nodes);
+      }
+      if (T(s.get("collapsed"))) {
+        sec.put("collapsed", true);
+      }
+      for (Map<String, Object> sg : maps(s, "subgroups")) {
+        List<Object> pool = (List<Object>) sec.computeIfAbsent("children", z -> new ArrayList<>());
+        List<Object> moved = new ArrayList<>();
+        for (Object io : list(sg, "ids")) {
+          String i = str(io);
+          List<Object> mine = new ArrayList<>();
+          for (Object c : pool) {
+            if (eq(get(c, "path"), i)) {
+              mine.add(c);
+            }
+          }
+          if (mine.isEmpty()) {
+            mine.add(p.node(i));
+          }
+          for (Object c : mine) {
+            own.accept(M(c), p);
+          }
+          moved.addAll(mine);
+          for (Object c : pool) {
+            if (str(or(get(c, "path"), "")).startsWith(i + ".")) {
+              moved.add(c);
+            }
+          }
+        }
+        int first = pool.size();
+        for (int k = 0; k < pool.size(); k++) {
+          if (in(pool.get(k), moved)) {
+            first = k;
+            break;
+          }
+        }
+        List<Object> rest = new ArrayList<>();
+        for (Object c : pool) {
+          if (!in(c, moved)) {
+            rest.add(c);
+          }
+        }
+        sec.put("children", rest);
+        Map<String, Object> group = dict("label", sg.get("label"), "type", "group", "card", null, "desc", get(sg, "desc", ""), "children", moved);
+        if (T(sg.get("collapsed"))) {
+          group.put("collapsed", true);
+        }
+        rest.add(Math.min(first, rest.size()), group);
+      }
+      p.pruneFx(sec, new java.util.HashSet<>());
+      owner.putIfAbsent(new Id(sec), ap != null ? ap : p);
+      sections.add(sec);
+    }
+
+    // anything Must Support or mandatory at the top level that no section placed
+    List<Object> leftovers = new ArrayList<>();
+    List<Object> pids = new ArrayList<>();
+    if (T(view.get("sections"))) {
+      pids.add(viewProfile);
+    }
+    pids.addAll(list(view, "coverage"));
+    for (Object pid : pids) {
+      Profile p = prof.apply(str(pid));
+      String root = Profile.id(p.els.get(0));
+      for (Map<String, Object> e : p.children(root)) {
+        if (p.visible(e) && !p.used.contains(Profile.id(e))) {
+          Map<String, Object> n = p.node(Profile.id(e));
+          leftovers.add(n);
+          p.pruneFx(n, new java.util.HashSet<>());
+          own.accept(n, p);
+          b.warn(str(view.get("id")) + ": " + Profile.id(e) + " is not placed in any section; added to 'Other'");
+        }
+      }
+    }
+    if (!leftovers.isEmpty()) {
+      sections.add(dict("label", "Other", "type", "group", "card", null, "desc", "Elements not yet placed in a section in views.json.", "children", leftovers));
+    }
+
+    Map<String, Object> sd = main.sd;
+    Map<String, Object> model = new LinkedHashMap<>();
+    for (String k : List.of("id", "title", "sub", "icon", "kind", "concept", "purpose", "use", "misuse", "keywords", "featured")) {
+      if (view.containsKey(k)) {
+        model.put(k, view.get(k));
+      }
+    }
+    model.put("description", T(view.get("description")) ? view.get("description") : plain(get(sd, "description", "")));
+    model.put("purpose", T(view.get("purpose")) ? view.get("purpose") : plain(get(sd, "purpose", "")));
+    model.put("resource", or(view.get("resource"), sd.get("type"), main.els.get(0).get("path")));
+    model.put("profile", sd.get("url"));
+    model.put("version", get(sd, "version", ""));
+    model.put("status", get(sd, "status", ""));
+    model.put("experimental", get(sd, "experimental", false));
+    model.put("publisher", get(sd, "publisher", ""));
+    model.put("igPage", T(view.get("igPage")) ? view.get("igPage") : "StructureDefinition-" + str(sd.get("id")) + ".html");
+    model.put("base", b.baseOf(sd));
+    model.put("example", main.exampleRef);
+    model.put("examplePage", b.examplePage(main.exampleRef, null));
+    model.put("root", dict("label", get(view, "rootLabel", view.get("title")), "type", "group", "card", "1..1", "children", sections));
+    if (T(view.get("steps"))) {
+      model.put("steps", view.get("steps"));
+    }
+    if (eq(view.get("kind"), "use-case")) {
+      List<Object> uses = new ArrayList<>();
+      for (Map.Entry<String, Profile> en : profiles.entrySet()) {
+        uses.add(listOf(b.shortTitle(str(get(en.getValue().sd, "title", en.getKey()))), "StructureDefinition-" + en.getKey() + ".html"));
+      }
+      model.put("uses", uses);
+      List<String> refs = new ArrayList<>();
+      List<String> all = new ArrayList<>();
+      all.add(main.exampleRef);
+      for (Profile p : profiles.values()) {
+        all.add(p.exampleRef);
+      }
+      for (String r : all) {
+        if (T(r) && !refs.contains(r)) {
+          refs.add(r);
+        }
+      }
+      if (refs.size() > 1) {
+        List<Object> exs = new ArrayList<>();
+        for (String r : refs) {
+          exs.add(listOf(r, b.examplePage(r, main.example)));
+        }
+        model.put("examples", exs);
+      }
+    }
+    Map<K, List<Map<String, Object>>> shown = new HashMap<>();
+    walk(M(model.get("root")), n -> {
+      if (T(n.get("path"))) {
+        shown.computeIfAbsent(new K(new Id(owner.get(new Id(n))), n.get("path")), z -> new ArrayList<>()).add(n);
+      }
+    });
+    List<Object> rules = new ArrayList<>();
+    List<Profile> order = new ArrayList<>();
+    order.add(main);
+    for (Profile p : profiles.values()) {
+      if (p != main) {
+        order.add(p);
+      }
+    }
+    for (Profile p : order) {
+      String head = p == main ? "" : b.shortTitle(str(or(p.sd.get("title"), p.pid))) + ": ";
+      for (String[] rule : p.rules()) {
+        String eid = rule[0];
+        String text = rule[1];
+        List<Map<String, Object>> hit = new ArrayList<>();
+        String cur = eid;
+        while (hit.isEmpty() && cur.contains(".")) {
+          String last = rpartition(cur, ".")[2];
+          List<Map<String, Object>> h = shown.get(new K(new Id(p), cur));
+          if (!T(h) && last.contains(":")) {
+            h = shown.get(new K(new Id(p), rpartition(cur, ":")[0]));
+          }
+          hit = T(h) ? h : new ArrayList<>();
+          cur = rpartition(cur, ".")[0];
+        }
+        String named = eid;
+        while (hit.isEmpty() && named.chars().filter(ch -> ch == '.').count() > 1) {
+          List<Object> codes = new ArrayList<>();
+          for (Map<String, Object> t : maps(p.byIdOr(rpartition(named, ".")[0]), "type")) {
+            codes.add(t.get("code"));
+          }
+          if (codes.isEmpty() || codes.equals(List.of("BackboneElement")) || codes.equals(List.of("Element"))) {
+            break;
+          }
+          named = rpartition(named, ".")[0];
+        }
+        String at;
+        if (eid.equals(Profile.id(p.els.get(0)))) {
+          at = "";
+        } else {
+          Object label = !hit.isEmpty() ? hit.get(0).get("label") : p.labels.get(named);
+          if (hit.isEmpty() && !T(label)) {
+            List<String> ls = split(rpartition(named, ".")[2], ":");
+            label = humanize(ls.get(ls.size() - 1));
+          }
+          at = str(label) + ": ";
+        }
+        if (!rules.contains(head + at + text)) {
+          rules.add(head + at + text);
+        }
+        for (Map<String, Object> n : hit) {
+          if (!list(n, "values").contains("Rule: " + text)) {
+            ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add("Rule: " + text);
+          }
+        }
+      }
+    }
+    if (!rules.isEmpty()) {
+      model.put("rules", rules);
+    }
+    int[] uid = {0};
+    walk(M(model.get("root")), n -> n.put("uid", str(view.get("id")) + "-" + uid[0]++));
+    return model;
+  }
+
+  /** --output-dir DIR [--config FILE] [--packages DIR]... -o out.json */
+  public static void main(String[] args) throws Exception {
+    String outputDir = "output";
+    String config = null;
+    String out = null;
+    List<File> packages = new ArrayList<>();
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--output-dir" -> outputDir = args[++i];
+        case "--config" -> config = args[++i];
+        case "--packages" -> packages.add(new File(args[++i]));
+        case "-o", "--out" -> out = args[++i];
+        default -> throw new IllegalArgumentException("unknown argument " + args[i]);
+      }
+    }
+    if (packages.isEmpty()) {
+      packages.add(new File(System.getProperty("user.home"), ".fhir/packages"));
+    }
+    Path dir = Path.of(outputDir);
+    JsonObject manifest = null;
+    for (String n : List.of("package.manifest.json", "package.json")) {
+      if (Files.exists(dir.resolve(n))) {
+        manifest = JsonParser.parseObject(Files.readString(dir.resolve(n), StandardCharsets.UTF_8), false, true);
+        break;
+      }
+    }
+    Path exp = dir.resolve("expansions.json");
+    JsonObject expansions = Files.exists(exp) ? JsonParser.parseObject(Files.readString(exp, StandardCharsets.UTF_8), false, true) : null;
+    JsonObject cfg = config == null ? null : JsonParser.parseObject(Files.readString(Path.of(config), StandardCharsets.UTF_8), false, true);
+    ClinicalViews cv = new ClinicalViews(dir.toFile(), packages, manifest, expansions);
+    String json = JsonParser.compose(cv.build(cfg), true);
+    for (String w : cv.warnings()) {
+      System.err.println("warning: " + w);
+    }
+    if (out == null) {
+      System.out.println(json);
+    } else {
+      Files.writeString(Path.of(out), json, StandardCharsets.UTF_8);
+    }
+  }
+}
