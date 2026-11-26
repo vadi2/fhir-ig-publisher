@@ -4505,9 +4505,7 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
       for (String w : cv.warnings()) {
         pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.INFORMATIONAL, "clinical-views", w, ValidationMessage.IssueSeverity.INFORMATION));
       }
-      String dir = Utilities.path(pf.tempDir, "clinical-views-data");
-      FileUtilities.createDirectory(dir);
-      FileUtilities.clearDirectory(dir);
+      Map<String, String> files = new LinkedHashMap<>();
       JsonObject pages = new JsonObject();
       for (JsonObject m : data.getJsonObjects("models")) {
         // a curated view's id comes from the IG's configuration, and names a file
@@ -4518,12 +4516,27 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
         JsonObject one = new JsonObject();
         one.add("models", new JsonArray().add(m));
         one.add("meta", data.getJsonObject("meta"));
-        FileUtilities.stringToFile(clinicalViewData(one), Utilities.path(dir, m.asString("id")+".js"));
+        files.put(m.asString("id")+".js", clinicalViewData(one));
         if (("StructureDefinition-"+m.asString("id")+".html").equals(m.asString("igPage"))) {
           pages.add(m.asString("id"), true);
         }
       }
-      FileUtilities.stringToFile(clinicalViewData(data), Utilities.path(dir, "all.js"));
+      files.put("all.js", clinicalViewData(data));
+      // a multilingual guide's pages are in a folder per language, and load the data from beside them
+      List<String> dirs = new ArrayList<>();
+      dirs.add(Utilities.path(pf.tempDir, "clinical-views-data"));
+      if (isNewML()) {
+        for (String l : allLangs()) {
+          dirs.add(Utilities.path(pf.tempDir, l, "clinical-views-data"));
+        }
+      }
+      for (String dir : dirs) {
+        FileUtilities.createDirectory(dir);
+        FileUtilities.clearDirectory(dir);
+        for (Map.Entry<String, String> f : files.entrySet()) {
+          FileUtilities.stringToFile(f.getValue(), Utilities.path(dir, f.getKey()));
+        }
+      }
       FileUtilities.stringToFile(org.hl7.fhir.utilities.json.parser.JsonParser.compose(pages, true), Utilities.path(pf.tempDir, "_data", "clinicalviews.json"));
     } catch (Exception e) {
       pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.EXCEPTION, "clinical-views", "Unable to generate the clinical views: "+e.getMessage(), ValidationMessage.IssueSeverity.ERROR));
