@@ -36,6 +36,7 @@ final class Profile {
   final Set<Object> collapsed;
   Set<String> used = new LinkedHashSet<>();
   List<String> extStack = new ArrayList<>();
+  boolean everything;
   private final Map<String, Boolean> visibleCache = new HashMap<>();
   final boolean noMs;
   final Set<String> msUnder = new HashSet<>();
@@ -45,7 +46,12 @@ final class Profile {
   private static final Map<String, Object> EMPTY = java.util.Collections.unmodifiableMap(new LinkedHashMap<>());
 
   Profile(Build build, String pid, Map<String, Object> cfg, Map<String, Object> sdIn) {
+    this(build, pid, cfg, sdIn, false);
+  }
+
+  Profile(Build build, String pid, Map<String, Object> cfg, Map<String, Object> sdIn, boolean everything) {
     this.b = build;
+    this.everything = everything;
     this.pid = pid;
     this.cfg = cfg;
     this.sd = T(sdIn) ? sdIn : build.sd(pid);
@@ -66,7 +72,7 @@ final class Profile {
     this.expand = new HashSet<>(list(cfg, "expand"));
     Set<String> kinds = new TreeSet<>(TYPE_MAP.values());
     for (Map.Entry<String, Object> en : mapOr(cfg.get("types")).entrySet()) {
-      if (!kinds.contains(en.getValue())) {
+      if (!kinds.contains(en.getValue()) && !everything) {
         build.warn(pid + ": types " + en.getKey() + " = " + repr(en.getValue()) + " ignored; use one of " + String.join(", ", kinds));
       }
     }
@@ -200,6 +206,9 @@ final class Profile {
     List<String> segs = split(path, ".");
     if (isTech(e) && !(min1(e) && segs.size() == 2 && ROOT_TECH.contains(segs.get(segs.size() - 1)))) {
       return false;
+    }
+    if (everything) {
+      return true;
     }
     if (noMs && inDiff(eid, true)) {
       return true;
@@ -1624,6 +1633,7 @@ final class Profile {
     Profile sub = new Profile(b, str(ext.get("id")), new LinkedHashMap<>(), with(ext, "snapshot", dict("element", merged)));
     sub.extStack = new ArrayList<>(extStack);
     sub.extStack.add((String) ext.get("url"));
+    sub.everything = everything;
     List<Object> objs = T(example) ? resolve(listOf(example), pathSegs(eid), root(eid)) : new ArrayList<>();
     if (!objs.isEmpty()) {
       List<Object> exts = new ArrayList<>();

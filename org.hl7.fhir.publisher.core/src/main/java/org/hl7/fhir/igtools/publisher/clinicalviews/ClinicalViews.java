@@ -119,28 +119,26 @@ public class ClinicalViews {
 
   /**
    * The files the template's clinical views read, by their path in the site: clinical-views-data/{view id}.js and
-   * all.js, and _data/clinicalviews.json, which names the view shown on each profile's page and lists all the views
+   * _data/clinicalviews.json, which names the view shown on each profile's page
    */
   public static Map<String, String> siteFiles(JsonObject data) {
     Map<String, String> files = new LinkedHashMap<>();
     JsonObject profiles = new JsonObject();
-    JsonArray ids = new JsonArray();
     for (JsonObject m : data.getJsonObjects("models")) {
       String id = m.asString("id");
+      Matcher page = PROFILE_PAGE.matcher(m.has("igPage") ? m.asString("igPage") : "");
+      // a view is shown on its profile's page only, so one without such a page is not written
+      if ("use-case".equals(m.asString("kind")) || !page.matches() || profiles.has(page.group(1))) {
+        continue;
+      }
+      profiles.add(page.group(1), id);
       JsonObject one = new JsonObject();
       one.add("models", new JsonArray().add(m));
       one.add("meta", data.getJsonObject("meta"));
       files.put("clinical-views-data/" + id + ".js", script(one));
-      ids.add(id);
-      Matcher page = PROFILE_PAGE.matcher(m.has("igPage") ? m.asString("igPage") : "");
-      if (!"use-case".equals(m.asString("kind")) && page.matches() && !profiles.has(page.group(1))) {
-        profiles.add(page.group(1), id);
-      }
     }
-    files.put("clinical-views-data/all.js", script(data));
     JsonObject site = new JsonObject();
     site.add("profiles", profiles);
-    site.add("views", ids);
     files.put("_data/clinicalviews.json", JsonParser.compose(site, true));
     return files;
   }
@@ -171,11 +169,7 @@ public class ClinicalViews {
 
   static Map<String, Object> buildView(Build b, Map<String, Object> view, Object shared) {
     Map<String, Profile> profiles = new LinkedHashMap<>();
-    java.util.function.Function<String, Profile> prof = pid -> {
-      Profile hit = profiles.get(pid);
-      if (hit != null) {
-        return hit;
-      }
+    java.util.function.Function<String, Map<String, Object>> config = pid -> {
       Map<String, Object> cfg = new LinkedHashMap<>(M(get(or(shared, new LinkedHashMap<>()), pid, new LinkedHashMap<>())));
       for (Map.Entry<String, Object> en : M(get(get(view, "profiles", new LinkedHashMap<>()), pid, new LinkedHashMap<>())).entrySet()) {
         String k = en.getKey();
@@ -195,33 +189,42 @@ public class ClinicalViews {
         }
         cfg.put(k, v);
       }
-      Profile p = new Profile(b, pid, cfg, null);
+      return cfg;
+    };
+    java.util.function.Function<String, Profile> prof = pid -> {
+      Profile hit = profiles.get(pid);
+      if (hit != null) {
+        return hit;
+      }
+      Profile p = new Profile(b, pid, config.apply(pid), null);
       profiles.put(pid, p);
       return p;
     };
     String viewProfile = (String) view.get("profile");
     Profile main = prof.apply(viewProfile);
-    List<Object> sections = new ArrayList<>();
     Map<Id, Profile> owner = new HashMap<>();
     java.util.function.BiConsumer<Map<String, Object>, Profile> own = (n, p) -> walk(n, x -> owner.putIfAbsent(new Id(x), p));
-    if (!T(view.get("sections"))) {
-      String root = Profile.id(main.els.get(0));
-      for (Map<String, Object> e : main.children(root)) {
-        if (main.visible(e)) {
-          Map<String, Object> n = main.node(Profile.id(e));
-          main.pruneFx(n, new java.util.HashSet<>());
-          sections.add(n);
-          own.accept(n, main);
+    java.util.function.Function<Profile, List<Object>> top = p -> {
+      List<Object> out = new ArrayList<>();
+      String root = Profile.id(p.els.get(0));
+      for (Map<String, Object> e : p.children(root)) {
+        if (p.visible(e)) {
+          Map<String, Object> n = p.node(Profile.id(e));
+          p.pruneFx(n, new java.util.HashSet<>());
+          out.add(n);
+          own.accept(n, p);
           if (!T(n.get("children"))) {
-            for (Map<String, Object> x : main.leafExtensions(Profile.id(e), false)) {
-              main.pruneFx(x, new java.util.HashSet<>());
-              sections.add(x);
-              own.accept(x, main);
+            for (Map<String, Object> x : p.leafExtensions(Profile.id(e), false)) {
+              p.pruneFx(x, new java.util.HashSet<>());
+              out.add(x);
+              own.accept(x, p);
             }
           }
         }
       }
-    }
+      return out;
+    };
+    List<Object> sections = T(view.get("sections")) ? new ArrayList<>() : top.apply(main);
     for (Map<String, Object> s : maps(view, "sections")) {
       Profile p = prof.apply(str(get(s, "from", viewProfile)));
       if (p != main && !T(s.get("element")) && !T(p.cfg.get("example"))) {
@@ -452,6 +455,19 @@ public class ClinicalViews {
     model.put("example", main.exampleRef);
     model.put("examplePage", b.examplePage(main.exampleRef, null));
     model.put("root", dict("label", get(view, "rootLabel", view.get("title")), "type", "group", "card", "1..1", "children", sections));
+    Profile whole = null;
+    if (!eq(view.get("kind"), "use-case")) {
+      // every element of the profile, for those who want more than the supported ones
+      whole = new Profile(b, main.pid, config.apply(main.pid), null, true);
+      whole.example = main.example;
+      whole.exampleRef = main.exampleRef;
+      List<Object> everything = top.apply(whole);
+      if (!everything.equals(sections)) {
+        Map<String, Object> all = new LinkedHashMap<>(M(model.get("root")));
+        all.put("children", everything);
+        model.put("all", all);
+      }
+    }
     if (T(view.get("steps"))) {
       model.put("steps", view.get("steps"));
     }
@@ -480,12 +496,24 @@ public class ClinicalViews {
         model.put("examples", exs);
       }
     }
-    Map<K, List<Map<String, Object>>> shown = new HashMap<>();
-    walk(M(model.get("root")), n -> {
-      if (T(n.get("path"))) {
-        shown.computeIfAbsent(new K(new Id(owner.get(new Id(n))), n.get("path")), z -> new ArrayList<>()).add(n);
-      }
-    });
+    List<Map<String, Object>> trees = new ArrayList<>();
+    trees.add(M(model.get("root")));
+    if (model.containsKey("all")) {
+      trees.add(M(model.get("all")));
+    }
+    List<Map<K, List<Map<String, Object>>>> shown = new ArrayList<>();
+    for (Map<String, Object> t : trees) {
+      Map<K, List<Map<String, Object>>> sh = new HashMap<>();
+      Profile w = whole;
+      walk(t, n -> {
+        if (T(n.get("path"))) {
+          Profile o = owner.get(new Id(n));
+          // the whole profile's nodes belong to its own Profile; rules are matched against the main one
+          sh.computeIfAbsent(new K(new Id(o == w ? main : o), n.get("path")), z -> new ArrayList<>()).add(n);
+        }
+      });
+      shown.add(sh);
+    }
     List<Object> rules = new ArrayList<>();
     List<Profile> order = new ArrayList<>();
     order.add(main);
@@ -499,17 +527,14 @@ public class ClinicalViews {
       for (String[] rule : p.rules()) {
         String eid = rule[0];
         String text = rule[1];
-        List<Map<String, Object>> hit = new ArrayList<>();
-        String cur = eid;
-        while (hit.isEmpty() && cur.contains(".")) {
-          String last = rpartition(cur, ".")[2];
-          List<Map<String, Object>> h = shown.get(new K(new Id(p), cur));
-          if (!T(h) && last.contains(":")) {
-            h = shown.get(new K(new Id(p), rpartition(cur, ":")[0]));
+        for (Map<K, List<Map<String, Object>>> sh : shown.subList(1, shown.size())) {
+          for (Map<String, Object> n : hits(sh, p, eid)) {
+            if (!list(n, "values").contains("Rule: " + text)) {
+              ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add("Rule: " + text);
+            }
           }
-          hit = T(h) ? h : new ArrayList<>();
-          cur = rpartition(cur, ".")[0];
         }
+        List<Map<String, Object>> hit = hits(shown.get(0), p, eid);
         String named = eid;
         while (hit.isEmpty() && named.chars().filter(ch -> ch == '.').count() > 1) {
           List<Object> codes = new ArrayList<>();
@@ -546,8 +571,26 @@ public class ClinicalViews {
       model.put("rules", rules);
     }
     int[] uid = {0};
-    walk(M(model.get("root")), n -> n.put("uid", str(view.get("id")) + "-" + uid[0]++));
+    for (Map<String, Object> t : trees) {
+      walk(t, n -> n.put("uid", str(view.get("id")) + "-" + uid[0]++));
+    }
     return model;
+  }
+
+  /** The nodes a rule on an element is shown at: the element, or else the nearest shown one above it. */
+  private static List<Map<String, Object>> hits(Map<K, List<Map<String, Object>>> shown, Profile p, String eid) {
+    List<Map<String, Object>> hit = new ArrayList<>();
+    String cur = eid;
+    while (hit.isEmpty() && cur.contains(".")) {
+      String last = rpartition(cur, ".")[2];
+      List<Map<String, Object>> h = shown.get(new K(new Id(p), cur));
+      if (!T(h) && last.contains(":")) {
+        h = shown.get(new K(new Id(p), rpartition(cur, ":")[0]));
+      }
+      hit = T(h) ? h : new ArrayList<>();
+      cur = rpartition(cur, ".")[0];
+    }
+    return hit;
   }
 
   /** --output-dir DIR [--config FILE] [--packages DIR]... -o out.json */

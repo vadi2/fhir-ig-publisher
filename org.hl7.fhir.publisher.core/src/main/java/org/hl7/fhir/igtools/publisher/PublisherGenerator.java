@@ -4503,7 +4503,7 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
     return dirs;
   }
 
-  /** Data for the template's clinical views: clinical-views-data/{id}.js and all.js, and _data/clinicalviews.json */
+  /** Data for the template's clinical views: clinical-views-data/{id}.js and _data/clinicalviews.json */
   private void generateClinicalViews() {
     try {
       ByteArrayOutputStream bs = new ByteArrayOutputStream();

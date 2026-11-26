@@ -80,9 +80,12 @@ class ClinicalViewsTest {
     JsonObject site = JsonParser.parseObject(files.get("_data/clinicalviews.json"));
     assertEquals("hr", site.getJsonObject("profiles").asString("west-a-heart-rate"));
     assertEquals("west-a-consciousness", site.getJsonObject("profiles").asString("west-a-consciousness"));
-    assertEquals(List.of("hr", "flow", "west-a-consciousness"), site.getJsonArray("views").asStrings());
+    assertFalse(site.has("views"));
     assertTrue(files.containsKey("clinical-views-data/hr.js"));
-    assertTrue(files.containsKey("clinical-views-data/all.js"));
+    assertTrue(files.containsKey("clinical-views-data/west-a-consciousness.js"));
+    assertFalse(files.containsKey("clinical-views-data/west-a-heart-rate.js"));
+    assertFalse(files.containsKey("clinical-views-data/flow.js"));
+    assertFalse(files.containsKey("clinical-views-data/all.js"));
   }
 
   @Test
