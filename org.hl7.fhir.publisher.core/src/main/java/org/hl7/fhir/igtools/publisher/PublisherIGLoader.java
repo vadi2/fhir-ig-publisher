@@ -988,6 +988,16 @@ public class PublisherIGLoader extends PublisherBase {
         case "excludettl":
           pf.excludeTtl = "true".equals(p.getValue());
           break;
+        case "clinical-views":
+          pf.clinicalViews = "true".equals(p.getValue());
+          break;
+        case "path-clinical-views":
+          pf.clinicalViewsConfig = Utilities.path(pf.rootDir, p.getValue());
+          if (!isInside(pf.rootDir, pf.clinicalViewsConfig)) {
+            throw new IOException("The clinical views configuration "+pf.clinicalViewsConfig+" must be inside the IG's folder ("+pf.rootDir+")");
+          }
+          pf.clinicalViews = true;
+          break;
         case "signatures-using-r6-method":
           pf.setSignatureAsR6("true".equals(p.getValue()));
           if (VersionUtilities.isR6Plus(pf.version) && !pf.isSignatureAsR6()) {

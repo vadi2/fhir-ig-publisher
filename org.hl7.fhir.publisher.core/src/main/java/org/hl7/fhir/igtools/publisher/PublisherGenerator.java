@@ -16,6 +16,7 @@ import org.hl7.fhir.standalone.utilities.NpmPackageVersionConverter;
 import org.hl7.fhir.convertors.misc.ProfileVersionAdaptor;
 import org.hl7.fhir.exceptions.FHIRException;
 import org.hl7.fhir.igtools.publisher.comparators.PreviousVersionComparator;
+import org.hl7.fhir.igtools.publisher.clinicalviews.ClinicalViews;
 import org.hl7.fhir.igtools.renderers.*;
 import org.hl7.fhir.igtools.renderers.CodeSystemRenderer;
 import org.hl7.fhir.igtools.renderers.NamingSystemRenderer;
@@ -495,6 +496,9 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
     printMemUsage();
 
     fixSearchForm();
+    if (pf.clinicalViews) {
+      generateClinicalViews();
+    }
     if (!settings.isGenerationOff()) {
       templateBeforeJekyll();
     }
@@ -4475,6 +4479,61 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
     }
   }
 
+
+  /** Data for the template's clinical views: clinical-views-data/{id}.js and all.js, and _data/clinicalviews.json */
+  private void generateClinicalViews() {
+    try {
+      ByteArrayOutputStream bs = new ByteArrayOutputStream();
+      Bundle exp = new Bundle();
+      exp.setType(Bundle.BundleType.COLLECTION);
+      for (ValueSet vs : pf.expansions) {
+        exp.addEntry().setResource(vs).setFullUrl(vs.getUrl());
+      }
+      new JsonParser(pf.context.getModelContext()).compose(bs, exp);
+      JsonObject manifest = new JsonObject();
+      manifest.add("name", pf.npmName);
+      if (pf.publishedIg.hasVersion()) {
+        manifest.add("version", pf.publishedIg.getVersion());
+      }
+      if (pf.publishedIg.hasTitle()) {
+        manifest.add("title", pf.publishedIg.getTitle());
+      }
+      JsonObject config = pf.clinicalViewsConfig == null ? null : org.hl7.fhir.utilities.json.parser.JsonParser.parseObjectFromFile(pf.clinicalViewsConfig);
+      ClinicalViews cv = new ClinicalViews(ManagedFileAccess.file(pf.tempDir), List.of(ManagedFileAccess.file(pf.pcm.getFolder())), manifest,
+        org.hl7.fhir.utilities.json.parser.JsonParser.parseObject(bs.toByteArray()));
+      JsonObject data = cv.build(config);
+      for (String w : cv.warnings()) {
+        pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.INFORMATIONAL, "clinical-views", w, ValidationMessage.IssueSeverity.INFORMATION));
+      }
+      String dir = Utilities.path(pf.tempDir, "clinical-views-data");
+      FileUtilities.createDirectory(dir);
+      FileUtilities.clearDirectory(dir);
+      JsonObject pages = new JsonObject();
+      for (JsonObject m : data.getJsonObjects("models")) {
+        // a curated view's id comes from the IG's configuration, and names a file
+        if (!m.asString("id").matches("[A-Za-z0-9][A-Za-z0-9.\\-_]{0,99}")) {
+          pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.INVALID, "clinical-views", "The clinical view id '"+m.asString("id")+"' is not valid: use letters, digits, '.', '-' and '_' only", ValidationMessage.IssueSeverity.ERROR));
+          continue;
+        }
+        JsonObject one = new JsonObject();
+        one.add("models", new JsonArray().add(m));
+        one.add("meta", data.getJsonObject("meta"));
+        FileUtilities.stringToFile(clinicalViewData(one), Utilities.path(dir, m.asString("id")+".js"));
+        if (("StructureDefinition-"+m.asString("id")+".html").equals(m.asString("igPage"))) {
+          pages.add(m.asString("id"), true);
+        }
+      }
+      FileUtilities.stringToFile(clinicalViewData(data), Utilities.path(dir, "all.js"));
+      FileUtilities.stringToFile(org.hl7.fhir.utilities.json.parser.JsonParser.compose(pages, true), Utilities.path(pf.tempDir, "_data", "clinicalviews.json"));
+    } catch (Exception e) {
+      pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.EXCEPTION, "clinical-views", "Unable to generate the clinical views: "+e.getMessage(), ValidationMessage.IssueSeverity.ERROR));
+    }
+  }
+
+  private String clinicalViewData(JsonObject data) {
+    // the data is loaded with a script tag, so a "</script>" in a string must not end it
+    return "window.CV_DATA = "+org.hl7.fhir.utilities.json.parser.JsonParser.compose(data, false).replace("<", "\\u003c")+";\n";
+  }
 
   private void fixSearchForm() throws IOException {
 

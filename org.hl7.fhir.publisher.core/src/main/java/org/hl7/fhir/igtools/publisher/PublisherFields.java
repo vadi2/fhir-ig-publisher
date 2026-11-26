@@ -388,6 +388,8 @@ public class PublisherFields {
     }
 
     public boolean excludeTtl;
+    public boolean clinicalViews;
+    public String clinicalViewsConfig;
 
     public boolean hasCheckedDependencies;
     public boolean saveExpansionParams;
