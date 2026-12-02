@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -209,7 +210,9 @@ final class Profile {
     if (isTech(e) && !(min1(e) && segs.size() == 2 && ROOT_TECH.contains(segs.get(segs.size() - 1)))) {
       return false;
     }
-    if (everything) {
+    // the parts of a technical element (meta, text) shown for being mandatory are shown as in the key view
+    List<String> idSegs = split(eid, ".");
+    if (everything && !(idSegs.size() > 2 && ROOT_TECH.contains(split(idSegs.get(1), ":").get(0)))) {
       return true;
     }
     if (noMs && inDiff(eid, true)) {
@@ -325,13 +328,40 @@ final class Profile {
       used.add(anc);
       anc = parentId(anc);
     }
+    // a drawn element shows its mandatory slices too
     List<Map<String, Object>> slices = new ArrayList<>();
     for (Map<String, Object> c : kidsOf(eid)) {
-      if (isSlice(id(c)) && visible(c)) {
+      if (isSlice(id(c)) && (visible(c) || min1(c) && !prohibited(c) && !hide.contains(id(c)))) {
         slices.add(c);
       }
     }
-    if (eid.endsWith("[x]") && slices.size() == 1 && types(e).size() <= 1) {
+    List<String> rest = new ArrayList<>();
+    if (eid.endsWith("[x]")) {
+      List<Map<String, Object>> kept = new ArrayList<>();
+      for (Map<String, Object> c : slices) {
+        if (!plainTypeSlice(c, e)) {
+          kept.add(c);
+        }
+      }
+      slices = kept;
+      // the types no slice takes; a profile that supports some type slices lists the others in All elements only
+      boolean anyMs = false;
+      Set<Object> taken = new HashSet<>();
+      for (Map<String, Object> c : slices) {
+        anyMs |= T(c.get("mustSupport"));
+        for (Map<String, Object> k : maps(c, "type")) {
+          taken.add(k.get("code"));
+        }
+      }
+      if (everything || !anyMs) {
+        for (String t : types(e)) {
+          if (!slices.isEmpty() && !taken.contains(t)) {
+            rest.add(t);
+          }
+        }
+      }
+    }
+    if (eid.endsWith("[x]") && slices.size() == 1 && rest.isEmpty()) {
       Map<String, Object> n = node(id(slices.get(0)));
       // a required type slice makes the choice required
       n.put("card", Math.max((long) num(e, "min", 0), (long) num(slices.get(0), "min", 0)) + ".." + str(e.get("max")));
@@ -381,6 +411,15 @@ final class Profile {
       return n;
     }
     List<String> types = types(e);
+    if (eid.endsWith("[x]") || isSlice(eid) && parentId(eid).endsWith("[x]")) {
+      // a choice or type slice whose types hold no code has no binding, and a type slice carries the choice's binding when it has none
+      Object whole = isSlice(eid) ? get(or(byId.get(parentId(eid)), new LinkedHashMap<>()), "binding") : null;
+      if (!bindable(types)) {
+        e = with(e, "binding", null);
+      } else if (T(whole) && !T(get(or(e.get("binding"), new LinkedHashMap<>()), "valueSet"))) {
+        e = with(e, "binding", whole);
+      }
+    }
     List<Map<String, Object>> sub = types.equals(List.of("Extension")) && slices.isEmpty() ? complexExtension(e) : null;
     List<Map<String, Object>> inline = new ArrayList<>();
     for (Map<String, Object> x : kidsOf(eid + ".extension")) {
@@ -456,6 +495,16 @@ final class Profile {
           sub.add(node(id(c)));
         }
       }
+      // the concept's own supported parts, such as its text, stay beside the codings
+      for (Map<String, Object> c : children(eid)) {
+        if (!id(c).equals(eid + ".coding") && visible(c) && supported(c) && !extOnlyMs(c)) {
+          Map<String, Object> cn = node(id(c));
+          sub.add(cn);
+          if (!T(cn.get("children"))) {
+            sub.addAll(leafExtensions(id(c), false));
+          }
+        }
+      }
     }
     Map<String, Object> n;
     if (T(sub)) {
@@ -470,10 +519,17 @@ final class Profile {
       }
     } else if (!slices.isEmpty()) {
       n = base(e, "group");
-      boolean datatype = !types.isEmpty() && (LEAF_TYPES.contains(types.get(0)) || isLower(head(types.get(0), 1)));
+      if (!eid.endsWith("[x]")) {
+        slicedInfo(n, e);
+      }
+      boolean datatype = !types.isEmpty() && (LEAF_TYPES.contains(types.get(0)) || isLower(head(types.get(0), 1))
+        || List.of("HumanName", "Address").contains(types.get(0)));
+      // a sliced datatype keeps only the parts the profile supports (or, in All elements, constrains),
+      // not one shown only for a supported extension listed on its own
       List<Map<String, Object>> ks = new ArrayList<>();
       for (Map<String, Object> c : children(eid)) {
-        if (visible(c) && !(datatype && (isSlice(id(c)) || extOnlyMs(c)))) {
+        boolean kept = supported(c) || everything && inDiff(id(c), true);
+        if (visible(c) && !(datatype && (isSlice(id(c)) || extOnlyMs(c) || !kept))) {
           Map<String, Object> cn = node(id(c));
           ks.add(cn);
           if (!datatype && !T(cn.get("children"))) {
@@ -481,8 +537,17 @@ final class Profile {
           }
         }
       }
+      Set<Object> partLabels = new HashSet<>();
+      for (Map<String, Object> k : ks) {
+        partLabels.add(k.get("label"));
+      }
       for (Map<String, Object> s : slices) {
         Map<String, Object> sn = node(id(s));
+        // a slice named like one of the element's parts takes the element's name too, e.g. Query entity beside Query
+        if (partLabels.contains(sn.get("label")) && !labels.containsKey(id(s))) {
+          String own = str(n.get("label"));
+          sn.put("label", str(sn.get("label")) + " " + lower(head(own, 1)) + from(own, 1));
+        }
         ks.add(sn);
         if (!T(sn.get("children"))) {
           ks.addAll(leafExtensions(id(s), false));
@@ -492,7 +557,12 @@ final class Profile {
         ks.addAll(leafExtensions(eid, true));
       }
       n.put("children", ks);
-    } else if ((!types.isEmpty() && (LEAF_TYPES.contains(types.get(0)) || isLower(head(types.get(0), 1)))) && !expand.contains(eid)) {
+      if (!rest.isEmpty()) {
+        // the choice's types that no slice takes
+        ks.add(otherTypes(e, rest));
+      }
+    } else if (!types.isEmpty() && (LEAF_TYPES.contains(types.get(0)) || isLower(head(types.get(0), 1)) || resourceTypes(types)
+      || List.of("HumanName", "Address").contains(types.get(0)) && !partsSupported(eid)) && !expand.contains(eid)) {
       n = leaf(e);
     } else {
       List<Map<String, Object>> ks = new ArrayList<>();
@@ -714,6 +784,142 @@ final class Profile {
     return o;
   }
 
+  /** A type slice of a choice that only restates one of its types, as snapshot generators add one per type. */
+  boolean plainTypeSlice(Map<String, Object> c, Map<String, Object> e) {
+    boolean implied = false;
+    for (Object x : list(c, "extension")) {
+      if (x instanceof Map && str(get(x, "url", "")).endsWith("implied-type-slice")) {
+        implied = true;
+      }
+    }
+    if (!implied && (T(c.get("mustSupport")) || min1(c) || diff.contains(id(c)))) {
+      return false;
+    }
+    if (list(c, "type").size() != 1 || show.contains(id(c)) || labels.containsKey(id(c)) || descs.containsKey(id(c))) {
+      return false;
+    }
+    Map<String, Object> t0 = M(list(c, "type").get(0));
+    Map<String, Object> own = new LinkedHashMap<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      if (eq(t.get("code"), t0.get("code"))) {
+        own = t;
+        break;
+      }
+    }
+    for (String k : List.of("profile", "targetProfile")) {
+      if (!Objects.equals(t0.get(k), own.get(k))) {
+        return false;
+      }
+    }
+    Map<String, Object> mine = or(M(c.get("binding")), new LinkedHashMap<>());
+    Map<String, Object> whole = or(M(e.get("binding")), new LinkedHashMap<>());
+    if (T(mine.get("valueSet")) && !(Objects.equals(mine.get("valueSet"), whole.get("valueSet")) && Objects.equals(mine.get("strength"), whole.get("strength")))) {
+      return false;
+    }
+    List<Map<String, Object>> under = new ArrayList<>();
+    for (Map<String, Object> x : els) {
+      if (id(x).startsWith(id(c) + ".")) {
+        under.add(x);
+      }
+    }
+    List<Map<String, Object>> all = new ArrayList<>(under);
+    all.add(0, c);
+    for (Map<String, Object> x : all) {
+      for (String k : x.keySet()) {
+        if (k.startsWith("fixed") || k.startsWith("pattern") || k.startsWith("minValue") || k.startsWith("maxValue")) {
+          return false;
+        }
+      }
+    }
+    for (Map<String, Object> x : under) {
+      if (T(x.get("mustSupport")) || diff.contains(id(x)) || show.contains(id(x)) || isSlice(id(x)) && !eq(x.get("max"), "0")) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** One field for the types of a choice that no type slice takes, e.g. Deceased (yes / no) beside a dateTime slice. */
+  Map<String, Object> otherTypes(Map<String, Object> e, List<String> rest) {
+    Map<String, Object> held = example;
+    if (!rest.contains(exampleType(id(e)))) {
+      example = null;
+    }
+    List<Object> ts = new ArrayList<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      if (rest.contains(t.get("code"))) {
+        ts.add(t);
+      }
+    }
+    Map<String, Object> n = leaf(with(e, "type", ts, "binding", bindable(rest) ? e.get("binding") : null));
+    example = held;
+    List<String> words = new ArrayList<>();
+    for (String t : rest) {
+      words.add(TYPE_WORDS.containsKey(t) ? TYPE_WORDS.get(t) : lower(humanize(t)));
+    }
+    n.put("label", str(n.get("label")) + " (" + (words.size() == 1 ? words.get(0) : words.size() <= 3 ? String.join(" or ", words) : "other types") + ")");
+    n.put("card", "0.." + str(get(e, "max", "*")));
+    return n;
+  }
+
+  /** True when an element holds a resource inline (Bundle entry, contained, parameter) rather than a datatype. */
+  boolean resourceTypes(List<String> types) {
+    if (types.isEmpty()) {
+      return false;
+    }
+    for (String t : types) {
+      if (TYPE_MAP.containsKey(t) || !eq(get(or(b.sdByUrl("http://hl7.org/fhir/StructureDefinition/" + t), new LinkedHashMap<>()), "kind"), "resource")) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** True when the profile supports parts of an element, or constrains them in a profile without Must Support. */
+  boolean partsSupported(String eid) {
+    if (msUnder.contains(eid)) {
+      return true;
+    }
+    if (noMs) {
+      for (Object d : diff) {
+        if (str(d).startsWith(eid + ".") || str(d).startsWith(eid + ":")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** A part the profile marks itself: Must Support (or holding such parts), configured to show, or constrained by a profile without Must Support. */
+  boolean supported(Map<String, Object> c) {
+    return T(c.get("mustSupport")) || show.contains(id(c)) || partsSupported(id(c)) || noMs && diff.contains(id(c));
+  }
+
+  /** What a sliced element drawn as a group says of the values no slice takes: its binding and reference targets. */
+  void slicedInfo(Map<String, Object> n, Map<String, Object> e) {
+    List<String> types = types(e);
+    if (T(get(or(e.get("binding"), new LinkedHashMap<>()), "valueSet")) && bindable(types)) {
+      Map<String, Object> t = new LinkedHashMap<>();
+      addBinding(t, M(e.get("binding")), null, null);
+      n.put("vs", t.get("vs"));
+    }
+    List<String> names = new ArrayList<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      if (types.contains(t.get("code"))) {
+        for (Object p : list(t, "targetProfile")) {
+          names.add(b.titleFor(str(p)));
+        }
+      }
+    }
+    if (!names.isEmpty()) {
+      n.put("target", String.join(" / ", dedupe(names)));
+    }
+    if (!types.isEmpty() && types.stream().allMatch(t -> t.equals("Reference"))) {
+      n.put("type", "link");
+      n.putIfAbsent("target", "Any resource");
+    }
+  }
+
   boolean extOnlyMs(Map<String, Object> c) {
     String cid = id(c);
     if (T(c.get("mustSupport")) || show.contains(cid) || min1(c) || !msUnder.contains(cid)) {
@@ -748,7 +954,9 @@ final class Profile {
     for (Map<String, Object> x : els) {
       String xid = id(x);
       String path = str(x.get("path"));
-      if (!(xid.startsWith(eid + ".") && isSlice(xid) && (path.endsWith(".extension") || path.endsWith(".modifierExtension"))
+      // a choice drawn as its one type slice carries that slice's extensions
+      boolean under = xid.startsWith(eid + ".") || eid.endsWith("[x]") && xid.startsWith(eid + ":");
+      if (!(under && isSlice(xid) && (path.endsWith(".extension") || path.endsWith(".modifierExtension"))
         && !used.contains(xid) && visible(x))) {
         continue;
       }
@@ -768,8 +976,9 @@ final class Profile {
         continue;
       }
       Map<String, Object> n = node(xid);
-      if (T(n.get("card")) && effectiveCard(xid, inside ? eid : parentId(eid)).startsWith("0..")) {
-        n.put("card", "0.." + split(str(n.get("card")), "..").get(1));
+      // optional when anything from it up to where it is drawn is, and repeating when any of that repeats: inside eid's group, or beside eid
+      if (T(n.get("card"))) {
+        n.put("card", effectiveCard(xid, inside ? eid : parentId(eid)));
       }
       String ownerId = parentId(parentId(xid));
       String[] p = rpartition(ownerId, ".");
@@ -918,15 +1127,16 @@ final class Profile {
       targets = (List<Object>) info[2];
       vid = byId.containsKey(eid + ".value[x]") ? eid + ".value[x]" : eid;
     }
-    boolean heldResource = types.size() == 1 && !TYPE_MAP.containsKey(types.get(0))
-      && eq(get(or(b.sdByUrl("http://hl7.org/fhir/StructureDefinition/" + types.get(0)), new LinkedHashMap<>()), "kind"), "resource");
+    boolean heldResource = resourceTypes(types);
     if (heldResource) {
-      List<Object> ps = new ArrayList<>();
+      targets = new ArrayList<>();
       for (Map<String, Object> t : maps(e, "type")) {
-        ps.addAll(list(t, "profile"));
+        if (types.contains(t.get("code"))) {
+          List<Object> ps = list(t, "profile");
+          targets.addAll(!ps.isEmpty() ? ps : List.of("Resource", "DomainResource").contains(t.get("code")) ? List.of()
+            : listOf("http://hl7.org/fhir/StructureDefinition/" + str(t.get("code"))));
+        }
       }
-      targets = !ps.isEmpty() ? ps : List.of("Resource", "DomainResource").contains(types.get(0)) ? new ArrayList<>()
-        : listOf("http://hl7.org/fhir/StructureDefinition/" + types.get(0));
     }
     List<Object[]> onPart = null;
     if (!types.equals(List.of("Extension")) && !T(binding.get("valueSet")) && types.size() == 1 && isUpper(head(types.get(0), 1))
@@ -960,7 +1170,7 @@ final class Profile {
       for (Map<String, Object> x : els) {
         if (id(x).startsWith(eid + ":") && !id(x).substring(eid.length()).contains(".") && !eq(x.get("max"), "0")
           && T(get(or(x.get("binding"), new LinkedHashMap<>()), "valueSet")) && list(x, "type").size() == 1
-          && types.contains(get(list(x, "type").get(0), "code"))) {
+          && types.contains(get(list(x, "type").get(0), "code")) && bindable(List.of(str(get(list(x, "type").get(0), "code"))))) {
           typed.add(x);
         }
       }

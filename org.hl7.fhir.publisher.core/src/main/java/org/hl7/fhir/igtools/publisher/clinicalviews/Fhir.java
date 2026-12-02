@@ -25,7 +25,7 @@ final class Fhir {
   static final Set<String> ANY_TECH = Set.of("id", "extension", "modifierExtension");
   static final Set<String> LEAF_TYPES = Set.of("Identifier", "CodeableConcept", "Coding", "Quantity", "SimpleQuantity", "Duration", "Age",
     "Distance", "Count", "Period", "Reference", "CodeableReference", "Ratio", "RatioRange", "Range", "Annotation", "ContactPoint", "Money",
-    "Attachment", "Signature", "Extension");
+    "Attachment", "Signature", "Extension", "Narrative");
   static final Map<String, String> TYPE_MAP = map("string", "text", "markdown", "text", "Annotation", "text", "uri", "text", "url", "text",
     "canonical", "text", "Attachment", "text", "ContactPoint", "text", "HumanName", "text", "Address", "text", "base64Binary", "text",
     "code", "coded", "Coding", "coded", "CodeableConcept", "coded", "Identifier", "id", "oid", "id", "uuid", "id", "id", "id",
@@ -181,6 +181,15 @@ final class Fhir {
 
   static boolean isSlice(String eid) {
     return last(eid, ".").contains(":");
+  }
+
+  static boolean bindable(List<String> types) {
+    for (String t : types) {
+      if ("coded".equals(TYPE_MAP.get(t)) || "quantity".equals(TYPE_MAP.get(t)) || List.of("CodeableReference", "string", "uri").contains(t)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static boolean isTech(Map<String, Object> e) {
