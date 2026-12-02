@@ -1318,6 +1318,7 @@ final class Profile {
       }
     }
     List<String> sliceSystems = new ArrayList<>();
+    List<String> openSystems = new ArrayList<>();
     if (Py.head(types, 1).equals(List.of("CodeableConcept"))) {
       List<Map<String, Object>> cs = cslices;
       if (!vid.equals(eid)) {
@@ -1334,6 +1335,9 @@ final class Profile {
         Object bound = get(or(c.get("binding"), get(byIdOr(id(c) + ".code"), "binding"), new LinkedHashMap<>()), "valueSet");
         if (sy instanceof String && !sliceSystems.contains(sy) && !T(bound)) {
           sliceSystems.add((String) sy);
+          if (!((cf instanceof Map ? get(cf, "code") : fixedValue(byId.get(id(c) + ".code"))) instanceof String)) {
+            openSystems.add((String) sy);
+          }
         }
       }
     }
@@ -1447,9 +1451,16 @@ final class Profile {
     } else if (typ.equals("coded") && T(binding.get("valueSet"))) {
       // codings of other systems the profile pins beside the value set
       List<Object> vsSystems = b.vsSystems(split(str(binding.get("valueSet")), "|").get(0));
+      List<Object> others = new ArrayList<>();
+      if (T(bare) && !vsSystems.isEmpty()) {
+        others.add(bare);
+      }
+      others.addAll(openSystems);
       List<Object> vals = new ArrayList<>(list(n, "values"));
-      if (T(bare) && !vsSystems.isEmpty() && !vsSystems.contains(bare)) {
-        vals.add("Any code from " + str(b.systemTitle(bare)));
+      for (Object sy : dedupe(others)) {
+        if (!vsSystems.contains(sy)) {
+          vals.add("Any code from " + str(b.systemTitle(sy)));
+        }
       }
       n.put("values", vals);
     }
