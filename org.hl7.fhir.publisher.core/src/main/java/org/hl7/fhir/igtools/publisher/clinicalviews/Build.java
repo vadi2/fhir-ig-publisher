@@ -45,6 +45,7 @@ final class Build {
   final Map<Object, Set<Object>> langCache = new HashMap<>();
   final Map<Object, Object> reqfixedCache = new HashMap<>();
   final Map<K, String> describeCache = new HashMap<>();
+  final Map<List<String>, Set<String>> genericCache = new HashMap<>();
   final Map<Id, Object> copies = new HashMap<>();
   private final Set<Id> describing = new LinkedHashSet<>();
 
@@ -425,6 +426,29 @@ final class Build {
 
   String shortTitle(String title) {
     return !prefix.isEmpty() && title.startsWith(prefix) ? title.substring(prefix.length()) : title;
+  }
+
+  /** Texts that say nothing about an element: base extension texts and a datatype's own description. */
+  Set<String> generic(List<String> types) {
+    List<String> key = List.copyOf(types);
+    if (!genericCache.containsKey(key)) {
+      Set<String> out = new HashSet<>();
+      for (String x : GENERIC) {
+        out.add(textKey(x));
+      }
+      for (String t : types) {
+        Map<String, Object> sd = or(sdByUrl("http://hl7.org/fhir/StructureDefinition/" + t), new LinkedHashMap<>());
+        List<Map<String, Object>> els = elements(sd, "snapshot");
+        Map<String, Object> root = !eq(sd.get("kind"), "resource") && !els.isEmpty() ? els.get(0) : new LinkedHashMap<>();
+        for (String k : List.of(textKey(root.get("short")), textKey(root.get("definition")))) {
+          if (!k.isEmpty()) {
+            out.add(k);
+          }
+        }
+      }
+      genericCache.put(key, out);
+    }
+    return genericCache.get(key);
   }
 
   String examplePage(String ref, Object within) {

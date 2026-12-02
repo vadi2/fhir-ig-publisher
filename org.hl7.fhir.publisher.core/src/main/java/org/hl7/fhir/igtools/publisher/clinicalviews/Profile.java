@@ -4,6 +4,7 @@ import static org.hl7.fhir.igtools.publisher.clinicalviews.Fhir.*;
 import static org.hl7.fhir.igtools.publisher.clinicalviews.Py.*;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1016,17 +1017,14 @@ final class Profile {
     String eid = id(e);
     String lastSeg = last(eid, ".");
     Object shortO = get(e, "short", "");
-    String shortS = str(or(shortO, ""));
     Object label = or(labels.get(eid), e.get("label"));
     if (!T(label)) {
       String tsl = typeSliceLabel(lastSeg, e);
       label = acronyms(T(tsl) ? tsl : humanize(lastSeg.contains(":") ? split(lastSeg, ":").get(1) : lastSeg), shortO);
     }
-    Object def = e.get("definition");
     Object desc = descs.get(eid);
     if (!T(desc)) {
-      boolean useDef = T(def) && (shortS.contains(" | ") || (foreignScript(shortS) && !foreignScript(str(def))));
-      desc = plain(useDef ? firstSentence(str(def)) : shortO);
+      desc = description(e, label);
     }
     Map<String, Object> n = dict("label", label, "type", typ, "card", str(get(e, "min", 0L)) + ".." + str(get(e, "max", "*")), "path", eid, "desc", desc);
     if (T(e.get("mustSupport"))) {
@@ -1043,8 +1041,19 @@ final class Profile {
     if (system instanceof String && T(system)) {
       n.put("system", system);
     }
-    if (T(def) && !eq(def, shortO)) {
-      n.put("def", plain(def));
+    List<Object> defs = new ArrayList<>();
+    defs.add(e.get("definition"));
+    List<String> xt = extTexts(e);
+    defs.addAll(xt.subList(Math.min(1, xt.size()), Math.min(3, xt.size())));
+    Object definition = null;
+    for (Object d : defs) {
+      if (T(d) && !b.generic(types(e)).contains(textKey(d))) {
+        definition = d;
+        break;
+      }
+    }
+    if (T(definition) && !eq(definition, shortO)) {
+      n.put("def", plain(definition));
     }
     if (typ.equals("group")) {
       String ex = exampleValue(eid);
@@ -1053,6 +1062,55 @@ final class Profile {
       }
     }
     return n;
+  }
+
+  /** An extension's short, description and definition from its own definition, then its value's short. */
+  List<String> extTexts(Map<String, Object> e) {
+    if (!typeCodes(e).equals(List.of("Extension"))) {
+      return new ArrayList<>();
+    }
+    Map<String, Object> ext = or(extSd(e), new LinkedHashMap<>());
+    List<Map<String, Object>> xels = elements(ext, "snapshot");
+    Map<String, Object> root = !xels.isEmpty() ? xels.get(0) : new LinkedHashMap<>();
+    List<String> out = new ArrayList<>();
+    for (Object x : Arrays.asList(root.get("short"), ext.get("description"), root.get("definition"), get(or(byId.get(id(e) + ".value[x]"), new LinkedHashMap<>()), "short"))) {
+      out.add(x instanceof String ? (String) x : "");
+    }
+    return out;
+  }
+
+  /** The first text that says more than the label: not base boilerplate, a bare code list, an identifier or the extension's name. */
+  String description(Map<String, Object> e, Object label) {
+    String shortS = str(or(e.get("short"), ""));
+    String definition = firstSentence((String) e.get("definition"));
+    Map<String, Object> ext = typeCodes(e).equals(List.of("Extension")) ? or(extSd(e), new LinkedHashMap<>()) : new LinkedHashMap<>();
+    Set<String> skip = new HashSet<>(b.generic(types(e)));
+    for (Object x : Arrays.asList(label, ext.get("title"), ext.get("name"))) {
+      if (x instanceof String) {
+        skip.add(textKey(x));
+      }
+    }
+    // a short that is a code list or in another script than the definition gives way to the definition
+    List<String> order = shortS.contains(" | ") || foreignScript(shortS) && !foreignScript(definition) ? List.of(definition, shortS) : List.of(shortS, definition);
+    List<String> raw = new ArrayList<>(order);
+    for (String x : extTexts(e)) {
+      raw.add(firstSentence(x));
+    }
+    List<String> cands = new ArrayList<>();
+    for (String x : raw) {
+      String c = strip(str(plain(x)));
+      String key = textKey(c);
+      if (!c.isEmpty() && !skip.contains(key) && !skip.contains(sub("^(?:ext|extension) | extension$", "", key))
+        && !CODE_LIST.matcher(c).find() && !IDENTIFIER.matcher(c).find()) {
+        cands.add(c);
+      }
+    }
+    for (String c : cands) {
+      if (!foreignScript(c)) {
+        return c;
+      }
+    }
+    return cands.isEmpty() ? "" : cands.get(0);
   }
 
   private static int strictness(Object binding) {
@@ -1268,9 +1326,9 @@ final class Profile {
     }
     Map<String, Object> n = base(e, typ);
     if (types.size() > 1) {
-      n.put("typeText", String.join(" or ", types));
-    } else if (typ.equals("text") && List.of("Range", "Timing", "Attachment").contains(code)) {
-      n.put("typeText", code);
+      n.put("typeText", typeText(types));
+    } else if (typ.equals("text") && List.of("Range", "Timing", "Attachment", "Signature").contains(code)) {
+      n.put("typeText", typeText(List.of(code)));
     } else if (!namedProfiles(e).isEmpty()) {
       List<String> names = new ArrayList<>();
       for (String p : namedProfiles(e)) {
@@ -1278,16 +1336,16 @@ final class Profile {
       }
       n.put("typeText", String.join(" or ", dedupe(names)));
     }
-    if (!targets.isEmpty()) {
-      List<String> names = new ArrayList<>();
-      for (Object t : targets) {
-        String name = b.titleFor(str(t));
-        if (!names.contains(name)) {
-          names.add(name);
-        }
+    List<String> targetNames = new ArrayList<>();
+    for (Object t : targets) {
+      String name = ANY_RESOURCE.contains(split(str(t), "|").get(0)) ? null : b.titleFor(str(t));
+      if (T(name) && !targetNames.contains(name)) {
+        targetNames.add(name);
       }
-      n.put("target", String.join(" / ", names));
-    } else if (typ.equals("link")) {
+    }
+    if (!targetNames.isEmpty()) {
+      n.put("target", String.join(" / ", targetNames));
+    } else if (typ.equals("link") || !targets.isEmpty()) {
       n.put("target", "Any resource");
     }
     Object on = null;
@@ -1338,7 +1396,7 @@ final class Profile {
       merged.putAll(codes);
       codes = merged;
       List<Object> vals = new ArrayList<>(list(n, "values"));
-      vals.addAll(L(t.get("values")));
+      vals.addAll(list(t, "values"));
       n.put("values", vals);
       Map<String, Object> tv = M(t.get("vs"));
       Map<String, Object> also = new LinkedHashMap<>();
@@ -1457,9 +1515,9 @@ final class Profile {
       unit = unit instanceof String ? unit : or(get(fixed[1], "unit"), get(fixed[1], "code"));
       fixed = null;
     }
-    if (fixed == null && typ.equals("quantity") && unit instanceof String) {
-      n.put("values", listOf("Unit: " + unit));
-      n.put("options", listOf(unit));
+    if (fixed == null && typ.equals("quantity") && unit instanceof String && T(unitText((String) unit))) {
+      n.put("values", listOf("Unit: " + unitText((String) unit)));
+      n.put("options", listOf(unitText((String) unit)));
       n.remove("more");
     }
     if (fixed != null) {
@@ -1690,7 +1748,7 @@ final class Profile {
           continue;
         }
         seen.add(new K(xid, key));
-        out.add(new String[] {xid, String.join(" ", splitWs((String) get(c, "human"))) + (eq(get(c, "severity"), "warning") ? " (recommended)" : "")});
+        out.add(new String[] {xid, String.join(" ", splitWs(sub("`([^`]+)`", m -> m.group(1), (String) get(c, "human")))) + (eq(get(c, "severity"), "warning") ? " (recommended)" : "")});
       }
     }
     return out;
@@ -2195,8 +2253,7 @@ final class Profile {
     }
     Map<String, Object> v0 = or(vs, new LinkedHashMap<>());
     Object strength = get(binding, "strength", "");
-    List<String> segs = split(rstrip(url, "/"), "/");
-    String title = strip(str(or(v0.get("title"), v0.get("name"), segs.get(segs.size() - 1))));
+    String title = strip(str(or(v0.get("title"), v0.get("name"), vsName(url, binding))));
     Map<String, Object> nvs = dict("title", title, "strength", strength, "url", url);
     n.put("vs", nvs);
     if (b.localVs.containsKey(url)) {
@@ -2287,9 +2344,8 @@ final class Profile {
       }
     }
     List<Object> vals = (List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>());
-    String codesNote = total != 0 ? " (" + str(count) + " codes)" : "";
-    if (T(on)) {
-      vals.add(humanize(str(on)) + ": " + (!shown.isEmpty() && listable ? joinS(", ", shown) : title + codesNote));
+    if (T(on) && !shown.isEmpty() && listable) {
+      vals.add(humanize(str(on)) + ": " + joinS(", ", shown));
     } else if (!shown.isEmpty() && listable) {
       List<Object> scores = new ArrayList<>();
       for (Map<String, Object> c : contains) {
@@ -2312,8 +2368,10 @@ final class Profile {
         }
         n.put("scores", sc);
       }
-    } else {
-      vals.add(title + codesNote);
+    }
+    if (vals.isEmpty()) {
+      // the binding line names the value set and its size
+      n.remove("values");
     }
     if (!shown.isEmpty()) {
       List<Object> opts = new ArrayList<>(Py.head(shown, MAX_OPTIONS));
@@ -2361,8 +2419,7 @@ final class Profile {
     String implicit = url.endsWith("/vs") ? url.substring(0, url.length() - 3) : null;
     Object title = or(vs.get("title"), vs.get("name"));
     if (!T(title)) {
-      List<String> segs = split(rstrip(url, "/"), "/");
-      title = implicit != null ? "Any code from " + str(b.systemTitle(implicit)) : segs.get(segs.size() - 1);
+      title = implicit != null ? "Any code from " + str(b.systemTitle(implicit)) : vsName(url, a);
     }
     Map<String, Object> out = dict("title", title, "strength", get(a, "purpose", ""));
     Object doc = a.get("documentation");

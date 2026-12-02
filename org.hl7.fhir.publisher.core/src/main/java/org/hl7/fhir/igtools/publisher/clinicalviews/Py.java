@@ -620,6 +620,15 @@ final class Py {
   }
 
   /** s.split(): runs of whitespace, no empty parts. */
+  /** str.count: non-overlapping occurrences of sub. */
+  static int count(String s, String sub) {
+    int n = 0;
+    for (int i = s.indexOf(sub); i >= 0; i = s.indexOf(sub, i + sub.length())) {
+      n++;
+    }
+    return n;
+  }
+
   static List<String> splitWs(String s) {
     List<String> out = new ArrayList<>();
     int i = 0;

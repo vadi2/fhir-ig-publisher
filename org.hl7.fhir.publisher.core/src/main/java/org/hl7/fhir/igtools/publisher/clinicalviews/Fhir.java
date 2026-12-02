@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** The module-level constants and functions of generate.py. */
 final class Fhir {
@@ -97,7 +98,70 @@ final class Fhir {
     s = sub("\\[([^\\]]+)\\]\\([^)]*\\)", m -> m.group(1), s);
     s = sub("(\\*\\*|__)(.+?)\\1", m -> m.group(2), s);
     s = sub("`([^`]+)`", m -> m.group(1), s);
-    return sub("(?m)^#+\\s+", "", s);
+    s = sub(re("</?(?:br|p|li|div|tr|td|th|h\\d|ul|ol|table|blockquote)\\b[^<>]*>", Pattern.CASE_INSENSITIVE), " ", s);
+    s = sub(re("</?(?:a|abbr|b|code|em|i|span|strong|sub|sup|u|small)\\b[^<>]*>", Pattern.CASE_INSENSITIVE), "", s);
+    return unescape(sub("(?m)^#+\\s+", "", s));
+  }
+
+  static final Pattern ABBREVIATION = re("(?:\\b[A-Za-z]|(?:^|\\s)\\d{1,2}|\\b(?:vs|cf|approx|incl|bzw|ca|nr|no|dr|ggf|evtl|bijv|bv|zgn|resp|eg|ie))$",
+    Pattern.CASE_INSENSITIVE);
+  static final Pattern CODE_LIST = re("^[\\w.-]+(?:\\s*\\|\\s*[\\w.-]+)+\\s*\\+?\\s*\\.?$");
+  static final Pattern IDENTIFIER = re("^(?:[A-Za-z][a-z]+(?:[A-Z][a-z]+)+|\\S*\\[x\\])\\.?$");
+  // base texts of every extension, also those SUSHI and Forge give a slice
+  static final Set<String> GENERIC = Set.of("extension", "an extension", "optional extensions element", "optional extension element - found in all resources",
+    "value of extension", "additional content defined by implementations", "extensions that cannot be ignored",
+    "may be used to represent additional information that is not part of the basic definition of the element",
+    "may be used to represent additional information that is not part of the basic definition of the resource",
+    "value of extension - must be one of a constrained set of the data types (see extensibility for a list)");
+  static final Set<String> ANY_RESOURCE = Set.of("http://hl7.org/fhir/StructureDefinition/Resource", "http://hl7.org/fhir/StructureDefinition/DomainResource");
+  static final Map<String, String> TYPE_TEXT = map("boolean", "yes / no", "string", "text", "markdown", "text", "code", "code", "Coding", "code",
+    "CodeableConcept", "code", "integer", "number", "integer64", "number", "positiveInt", "number", "unsignedInt", "number", "decimal", "number",
+    "date", "date", "dateTime", "date and time", "instant", "date and time", "time", "time", "Period", "period",
+    "Quantity", "amount", "SimpleQuantity", "amount", "Count", "amount", "Distance", "amount", "Age", "age", "Duration", "duration",
+    "Range", "range", "Ratio", "ratio", "RatioRange", "range", "Reference", "reference", "CodeableReference", "code or reference",
+    "canonical", "web address", "uri", "web address", "url", "web address", "Identifier", "identifier", "id", "identifier",
+    "oid", "identifier", "uuid", "identifier", "Attachment", "attachment", "base64Binary", "attachment", "Annotation", "note",
+    "Timing", "schedule", "Signature", "signature", "HumanName", "name", "Address", "address", "ContactPoint", "contact details",
+    "Money", "money", "SampledData", "measurement series", "Dosage", "dosage");
+
+  /** 'date and time or period' for the datatypes an element allows; an open choice of every datatype is 'any type'. */
+  static String typeText(List<String> types) {
+    if (types.size() > 20) {
+      return "any type";
+    }
+    List<String> words = new ArrayList<>();
+    for (String t : types) {
+      words.addAll(split(TYPE_TEXT.containsKey(t) ? TYPE_TEXT.get(t) : lower(humanize(t)), " or "));
+    }
+    return String.join(" or ", dedupe(words));
+  }
+
+  /** A UCUM unit as read: annotations without braces, nothing for the unit 1. */
+  static String unitText(String unit) {
+    unit = strip(sub("\\{([^{}]*)\\}", m -> m.group(1), unit));
+    return unit.equals("1") ? "" : unit;
+  }
+
+  /** A name for a value set that is not in the guide or its packages: the binding's own when its canonical ends in an OID. */
+  static String vsName(String url, Map<String, Object> binding) {
+    List<String> segs = split(rstrip(url, "/"), "/");
+    String tail = segs.get(segs.size() - 1);
+    if (fullmatch("(?:urn:oid:)?[0-9.]+", tail)) {
+      Object named = null;
+      for (Object x : list(binding, "extension")) {
+        if (x instanceof Map && eq(get(x, "url"), "http://hl7.org/fhir/StructureDefinition/elementdefinition-bindingName") && get(x, "valueString") instanceof String) {
+          named = get(x, "valueString");
+          break;
+        }
+      }
+      String about = rstrip(str(plain(firstSentence(str(or(binding.get("description"), binding.get("documentation"), ""))))), ".");
+      return 0 < len(about) && len(about) <= 120 ? about : T(named) ? humanize(str(named)) : tail;
+    }
+    return tail;
+  }
+
+  static String textKey(Object text) {
+    return String.join(" ", splitWs(sub("[\\W_]", " ", lower(str(plain(firstSentence(T(text) ? str(text) : "")))))));
   }
 
   static String plainS(Object md) {
@@ -106,9 +170,16 @@ final class Fhir {
   }
 
   static String firstSentence(String text) {
-    String line = split(strip(text == null ? "" : text), "\n").get(0);
-    Matcher m = match("(.+?[.!?])(\\s|$)", line);
-    return strip(m != null ? m.group(1) : line);
+    String line = String.join(" ", splitWs(split(strip(text == null ? "" : text), "\n").get(0)));
+    Matcher m = re("[.!?](?=\\s|$)").matcher(line);
+    while (m.find()) {
+      String head = line.substring(0, m.end());
+      // not at e.g., z.B., a list number or inside brackets
+      if (!(m.group().equals(".") && ABBREVIATION.matcher(line.substring(0, m.start())).find() || count(head, "(") > count(head, ")"))) {
+        return head;
+      }
+    }
+    return line;
   }
 
   static String humanize(String name) {
@@ -1117,7 +1188,7 @@ final class Fhir {
       if (T(word)) {
         return str(get(m, "comparator", "")) + str(m.get("value")) + " " + word + (eq(m.get("value"), 1L) ? "" : "s");
       }
-      return strip(str(get(m, "comparator", "")) + str(m.get("value")) + " " + str(or(m.get("unit"), get(m, "code", ""))));
+      return strip(str(get(m, "comparator", "")) + str(m.get("value")) + " " + unitText(str(or(m.get("unit"), m.get("code"), ""))));
     }
     if (m.containsKey("lowNumerator") || m.containsKey("highNumerator")) {
       String lo = fmt(m.get("lowNumerator"));
