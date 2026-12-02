@@ -458,6 +458,13 @@ final class Profile {
     if (T(sub)) {
       n = base(e, "group");
       n.put("children", sub);
+      Map<String, Object> own = M(e.get("binding"));
+      if (!cslices.isEmpty() && own != null && T(own.get("valueSet"))) {
+        // the codings are split out, but the concept as a whole keeps its own binding
+        Map<String, Object> t = new LinkedHashMap<>();
+        addBinding(t, own, null, null);
+        n.put("vs", t.get("vs"));
+      }
     } else if (!slices.isEmpty()) {
       n = base(e, "group");
       boolean datatype = !types.isEmpty() && (LEAF_TYPES.contains(types.get(0)) || isLower(head(types.get(0), 1)));
@@ -808,6 +815,13 @@ final class Profile {
     Map<String, Object> n = dict("label", label, "type", typ, "card", str(get(e, "min", 0L)) + ".." + str(get(e, "max", "*")), "path", eid, "desc", desc);
     if (T(e.get("mustSupport"))) {
       n.put("ms", true);
+    }
+    Object system = fixedValue(byId.get(eid + ".system"));
+    if (!(system instanceof String) && fixedValue(e) instanceof Map) {
+      system = M(fixedValue(e)).get("system");
+    }
+    if (system instanceof String) {
+      n.put("system", system);
     }
     if (T(def) && !eq(def, shortO)) {
       n.put("def", plain(def));
