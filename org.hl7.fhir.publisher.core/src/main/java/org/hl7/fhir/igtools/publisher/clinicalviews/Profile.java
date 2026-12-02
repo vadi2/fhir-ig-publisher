@@ -374,7 +374,7 @@ final class Profile {
         }
       }
       if (!some.isEmpty()) {
-        n.put("ex", String.join(", ", Py.head(dedupe(some), 4)));
+        n.put("ex", listing(dedupe(some)));
       }
       return n;
     }
@@ -659,16 +659,20 @@ final class Profile {
             listed.add(t.get("code"));
           }
         }
-        if (parts.isEmpty() && !slices.isEmpty() && !(eid.endsWith("[x]") && !listed.contains(exampleType(eid)))) {
+        boolean slicedKids = false;
+        for (Map<String, Object> c : maps(n.get("children"))) {
+          slicedKids |= isSlice(str(get(c, "path", "")));
+        }
+        if (parts.isEmpty() && (!slices.isEmpty() || slicedKids) && !(eid.endsWith("[x]") && !listed.contains(exampleType(eid)))) {
           parts = new ArrayList<>(exampleValues(eid));
         }
       }
       if (!parts.isEmpty()) {
         List<String> ps = new ArrayList<>();
-        for (Object x : Py.head(parts, 4)) {
+        for (Object x : parts) {
           ps.add(str(x));
         }
-        n.put("ex", String.join(", ", ps));
+        n.put("ex", listing(ps));
       } else {
         n.remove("ex");
       }
@@ -1110,14 +1114,14 @@ final class Profile {
     List<Object> systems = T(binding.get("valueSet")) ? b.vsSystems(split(str(binding.get("valueSet")), "|").get(0)) : new ArrayList<>();
     List<String> exs = exampleValues(eid, codes, systems, false);
     if (!exs.isEmpty()) {
-      n.put("ex", String.join(", ", exs));
+      n.put("ex", listing(exs));
     }
     if (exs.size() > 1) {
-      n.put("exs", exs);
+      n.put("exs", Py.head(exs, MAX_VALUES));
     }
     if (!exs.isEmpty() && partition(eid, ".")[2].contains(".")) {
-      List<String> fx = exampleValues(eid, codes, systems, true);
-      if (!fx.equals(exs)) {
+      List<String> fx = Py.head(exampleValues(eid, codes, systems, true), MAX_VALUES);
+      if (!fx.equals(Py.head(exs, MAX_VALUES))) {
         n.put("fx", fx);
       }
     }
@@ -1917,7 +1921,7 @@ final class Profile {
   }
 
   String exampleValue(String eid, Map<Object, Object> codes, List<Object> systems) {
-    String s = String.join(", ", exampleValues(eid, codes, systems, false));
+    String s = listing(exampleValues(eid, codes, systems, false));
     return s.isEmpty() ? null : s;
   }
 
@@ -1925,7 +1929,7 @@ final class Profile {
     return exampleValues(eid, null, List.of(), false);
   }
 
-  private static final String REF_RX = "(?<![\\w/.:#-])(?:[A-Z][A-Za-z]+/|#)[A-Za-z0-9.-]{1,64}(?:/_history/[A-Za-z0-9.-]{1,64})?(?![\\w/.-])";
+  private static final String REF_RX = "(?<![\\w/.:#-])(?:(?:[A-Z][A-Za-z]+/|#)[A-Za-z0-9.-]{1,64}(?:/_history/[A-Za-z0-9.-]{1,64})?|urn:uuid:[0-9a-fA-F-]{36})(?![\\w/.-])";
 
   List<String> exampleValues(String eid, Map<Object, Object> codesIn, List<Object> systems, boolean first) {
     if (!T(example)) {
@@ -1953,10 +1957,15 @@ final class Profile {
         vals = nv;
       }
     }
-    Map<Object, Object> codes = codesIn != null ? new LinkedHashMap<>(codesIn) : new LinkedHashMap<>();
+    Map<Object, Object> given = codesIn != null ? codesIn : new LinkedHashMap<>();
+    Map<Object, Object> codes = new LinkedHashMap<>(given);
     Object lang = example.get("language");
     for (Object v : vals) {
       for (Map<String, Object> c : codingsIn(v)) {
+        // the value set's display, as the form lists it, outranks the example's own
+        if (T(given.get(c.get("code")))) {
+          continue;
+        }
         String own = ownDisplay(c, lang);
         if (T(own)) {
           codes.put(c.get("code"), own);
@@ -2013,6 +2022,8 @@ final class Profile {
       }
     }
     List<String> out = new ArrayList<>();
+    List<String> types = types(byIdOr(eid));
+    boolean literal = rpartition(eid, ".")[2].equals("url") || !types.isEmpty() && Set.of("uri", "url").containsAll(types);
     for (Object v : vals) {
       if (v instanceof Map && has(v, "url") && (choice(M(v), "value") instanceof String || get(v, "valueReference") instanceof Map)) {
         v = choice(M(v), "value");
@@ -2039,6 +2050,11 @@ final class Profile {
         if (!T(s)) {
           s = fmt(res);
         }
+      } else if (v instanceof String && types.equals(List.of("base64Binary"))) {
+        long size = (long) len((String) v) * 3 / 4;
+        s = size < 1024 ? size + " bytes of data" : (long) Math.rint(size / 1024.0) + " kB of data";
+      } else if (v instanceof String && literal) {
+        s = (String) v;
       } else if (!rpartition(eid, ".")[2].equals("url") && T(canon = b.canonical(v))) {
         s = b.describe(canon, null);
       } else if (v instanceof Map && get(v, "reference") instanceof String && !T(get(v, "display"))) {
@@ -2052,11 +2068,12 @@ final class Profile {
         String f = fmt(v, codes);
         s = f == null ? null : sub(REF_RX, m -> b.describe(m.group(0), example), f);
       }
+      s = s == null ? null : clip(s);
       if (T(s) && !out.contains(s)) {
         out.add(s);
       }
     }
-    return Py.head(out, 4);
+    return out;
   }
 
   /** Keep a leaf's first-repetition form values only when each repeating parent shows as a group above it. */
@@ -2124,6 +2141,22 @@ final class Profile {
             }
           }
           vals = keep;
+        } else if (i + 1 < segs.size() && !List.of("extension", "modifierExtension").contains(name) && !vals.isEmpty()) {
+          // the parts of a sliced element's own entry show the repetitions no shown slice holds and shows this part of
+          List<String> shown = new ArrayList<>();
+          for (Map<String, Object> k : kidsOf(prefix)) {
+            Map<String, Object> part = byId.get(id(k) + "." + segs.get(i + 1));
+            if (isSlice(id(k)) && visible(k) && part != null && visible(part)) {
+              shown.add(id(k));
+            }
+          }
+          List<Object> keep = new ArrayList<>();
+          for (Object v : vals) {
+            if (shown.stream().noneMatch(k -> matches(v, k))) {
+              keep.add(v);
+            }
+          }
+          vals = keep;
         }
         nxt.addAll(vals);
       }
@@ -2182,13 +2215,8 @@ final class Profile {
     for (Map<String, Object> d : disc) {
       Object dt = d.get("type");
       if (eq(dt, "exists")) {
-        List<String> path = new ArrayList<>();
-        for (String x : split(str(d.get("path")), ".")) {
-          if (!x.equals("$this")) {
-            path.add(x);
-          }
-        }
-        Map<String, Object> el = byId.get(sliceId + "." + String.join(".", path));
+        List<String> path = discPath(str(d.get("path")));
+        Map<String, Object> el = byId.get(sliceId + "." + discRel(sliceId, path));
         boolean present;
         if (!path.isEmpty()) {
           List<String> bare = new ArrayList<>();
@@ -2213,14 +2241,9 @@ final class Profile {
       if (!eq(dt, "value") && !eq(dt, "pattern")) {
         return false;
       }
-      List<String> segs = new ArrayList<>();
-      for (String x : split(str(d.get("path")), ".")) {
-        if (!x.equals("$this")) {
-          segs.add(x);
-        }
-      }
+      List<String> segs = discPath(str(d.get("path")));
       int cut = segs.contains("resolve()") ? segs.indexOf("resolve()") : segs.size();
-      String rel = String.join(".", segs.subList(0, cut));
+      String rel = discRel(sliceId, segs.subList(0, cut));
       Map<String, Object> el;
       if (rel.isEmpty()) {
         el = e;
@@ -2246,7 +2269,7 @@ final class Profile {
         } else {
           for (Object g : got) {
             if (g instanceof Map) {
-              nx.addAll(asListOf(choice(M(g), key)));
+              nx.addAll(discStep(M(g), key));
             }
           }
         }
@@ -2256,8 +2279,14 @@ final class Profile {
         el = targetElement(el, String.join(".", segs.subList(cut + 1, segs.size())));
       }
       Object want = fixedValue(el);
-      if (want == null) {
+      // fixed on an ancestor, or on the slices of a sliced element on the way (code.coding:loinc.code)
+      List<Object> wants = want != null ? listOf(want) : cut == segs.size() ? discWants(sliceId, rel.isEmpty() ? List.of() : split(rel, ".")) : new ArrayList<>();
+      if (wants.isEmpty()) {
         String vs = split(str(get(or(get(el, "binding"), new LinkedHashMap<>()), "valueSet", "")), "|").get(0);
+        if (el != null && (got.isEmpty() && num(el, "min", 0) == 0 || vs.isEmpty())) {
+          // the slice leaves this path open
+          continue;
+        }
         Map<String, Object> exp = new LinkedHashMap<>();
         if (!vs.isEmpty()) {
           exp = b.expansions.get(vs);
@@ -2277,7 +2306,7 @@ final class Profile {
         Set<Object> systems = !vs.isEmpty() && partial ? new HashSet<>(b.vsSystems(vs)) : new HashSet<>();
         boolean hit = false;
         for (Map<String, Object> c : codingsIn(got)) {
-          if (allowed.contains(new K(c.get("system"), c.get("code"))) || systems.contains(c.get("system"))) {
+          if (allowed.contains(new K(c.get("system"), c.get("code")))) {
             hit = true;
             break;
           }
@@ -2291,15 +2320,22 @@ final class Profile {
           }
         }
         if (!hit) {
+          for (Map<String, Object> c : codingsIn(got)) {
+            if (systems.contains(c.get("system")) && !claimedElsewhere(sliceId, rel, vs, c)) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (!hit) {
           return false;
         }
         continue;
       }
       boolean any = false;
       for (Object g : got) {
-        if (contains(g, want)) {
-          any = true;
-          break;
+        for (Object w : wants) {
+          any |= contains(g, w);
         }
       }
       if (!any) {
@@ -2307,6 +2343,113 @@ final class Profile {
       }
     }
     return true;
+  }
+
+  /** The element id path below a slice for discriminator segments: extension('url') becomes the extension:slice with that url. */
+  String discRel(String sliceId, List<String> segs) {
+    List<String> out = new ArrayList<>();
+    String cur = sliceId;
+    for (String seg : segs) {
+      java.util.regex.Matcher m = re("(\\w+)\\('([^']*)'\\)").matcher(seg);
+      if (m.matches()) {
+        Map<String, Object> hit = null;
+        for (Map<String, Object> c : kidsOf(cur + "." + m.group(1))) {
+          Map<String, Object> t = maps(or(c.get("type"), listOf(new LinkedHashMap<>()))).stream().findFirst().orElse(new LinkedHashMap<>());
+          String prof = split(first0(or(t.get("profile"), listOf(""))), "|").get(0);
+          if (isSlice(id(c)) && (m.group(2).equals(prof) || eq(m.group(2), fixedValue(byId.get(id(c) + ".url"))))) {
+            hit = c;
+            break;
+          }
+        }
+        seg = hit != null ? rpartition(id(hit), ".")[2] : m.group(1);
+      } else if (seg.startsWith("ofType(") && !out.isEmpty()) {
+        String t = seg.substring(7, seg.length() - 1);
+        String typed = cur + "[x]:" + out.get(out.size() - 1) + upper(head(t, 1)) + from(t, 1);
+        if (byId.containsKey(typed) || byId.containsKey(cur + "[x]")) {
+          out.set(out.size() - 1, byId.containsKey(typed) ? rpartition(typed, ".")[2] : out.get(out.size() - 1) + "[x]");
+          cur = byId.containsKey(typed) ? typed : cur + "[x]";
+        }
+        continue;
+      }
+      out.add(seg);
+      cur = cur + "." + seg;
+    }
+    return String.join(".", out);
+  }
+
+  /** Values fixed at segs below eid: on the element, from a fixed or pattern ancestor, or any of the slices of a sliced element on the way. */
+  List<Object> discWants(String eid, List<String> segs) {
+    Map<String, Object> el = byId.get(eid);
+    if (el == null) {
+      return new ArrayList<>();
+    }
+    List<Object> vals = fixedValue(el) != null ? listOf(fixedValue(el)) : new ArrayList<>();
+    if (!vals.isEmpty()) {
+      for (String seg : segs) {
+        List<Object> nx = new ArrayList<>();
+        for (Object y : vals) {
+          if (y instanceof Map) {
+            nx.addAll(asList(choice(M(y), seg)));
+          }
+        }
+        vals = nx;
+      }
+    }
+    if (!vals.isEmpty() || segs.isEmpty()) {
+      return vals;
+    }
+    Map<String, Object> nxt = byId.get(eid + "." + segs.get(0));
+    if (!T(nxt)) {
+      nxt = byId.get(eid + "." + segs.get(0) + "[x]");
+    }
+    if (nxt == null) {
+      return new ArrayList<>();
+    }
+    List<Object> out = discWants(id(nxt), segs.subList(1, segs.size()));
+    if (!out.isEmpty()) {
+      return out;
+    }
+    for (Map<String, Object> c : kidsOf(id(nxt))) {
+      if (isSlice(id(c)) && !eq(c.get("max"), "0")) {
+        out.addAll(discWants(id(c), segs.subList(1, segs.size())));
+      }
+    }
+    return out;
+  }
+
+  /** A coding that another slice's value set could also hold, when slices are told apart by value sets that cannot be listed. */
+  boolean claimedElsewhere(String sliceId, String rel, String vs, Map<String, Object> c) {
+    for (Map<String, Object> s : kidsOf(parentId(sliceId))) {
+      if (!isSlice(id(s)) || id(s).equals(sliceId) || eq(s.get("max"), "0")) {
+        continue;
+      }
+      Map<String, Object> el = s;
+      if (!rel.isEmpty()) {
+        el = byId.get(id(s) + "." + rel);
+        if (!T(el)) {
+          el = byId.get(id(s) + "." + rel + "[x]");
+        }
+      }
+      String other = split(str(or(get(or(get(el, "binding"), new LinkedHashMap<>()), "valueSet"), "")), "|").get(0);
+      if (other.isEmpty() || other.equals(vs)) {
+        continue;
+      }
+      Map<String, Object> exp = b.expansions.get(other);
+      if (!T(exp)) {
+        exp = b.packageExpansion(other);
+      }
+      exp = or(exp, new LinkedHashMap<>());
+      List<Map<String, Object>> contained = flattenContains(get(get(exp, "expansion", new LinkedHashMap<>()), "contains", new ArrayList<>()));
+      for (Map<String, Object> x : contained) {
+        if (eq(x.get("system"), c.get("system")) && eq(x.get("code"), c.get("code"))) {
+          return true;
+        }
+      }
+      if ((contained.isEmpty() || truncated(exp)) && b.vsSystems(other).contains(c.get("system"))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** The element at rel in the first target profile of a reference element that fixes or binds it. */
@@ -2328,24 +2471,22 @@ final class Profile {
     return null;
   }
 
-  record SliceKinds(Set<Object> types, Set<String> profiles, List<String> segs) {
+  record SliceKinds(Set<Object> types, Set<String> profiles, List<String> segs, Set<String> unloaded) {
   }
 
-  /** Resource or data types and profiles a type/profile discriminator asks of a slice. */
+  /**
+   * Resource or data types and profiles a type/profile discriminator asks of a slice, unloaded being its profiles when
+   * none of them can be read
+   */
   SliceKinds sliceKinds(String sliceId, Map<String, Object> d) {
-    List<String> segs = new ArrayList<>();
-    for (String x : split(str(d.get("path")).replace("[x]", ""), ".")) {
-      if (!x.equals("$this")) {
-        segs.add(x);
-      }
-    }
+    List<String> segs = discPath(str(d.get("path")).replace("[x]", ""));
     List<String> rs = new ArrayList<>();
     for (String x : segs) {
       if (!x.equals("resolve()")) {
         rs.add(x);
       }
     }
-    String rel = String.join(".", rs);
+    String rel = discRel(sliceId, rs);
     Map<String, Object> el;
     if (rel.isEmpty()) {
       el = byId.get(sliceId);
@@ -2381,12 +2522,14 @@ final class Profile {
       }
     }
     Set<String> profiles = new LinkedHashSet<>();
+    boolean loaded = false;
     for (String u : urls) {
       if (eq(get(or(b.sdByUrl(u), new LinkedHashMap<>()), "derivation"), "constraint")) {
         profiles.add(u);
       }
+      loaded |= T(b.sdByUrl(u));
     }
-    return new SliceKinds(types, profiles, segs);
+    return new SliceKinds(types, profiles, segs, !urls.isEmpty() && !loaded ? new HashSet<>(urls) : new HashSet<>());
   }
 
   /** (path, value) of every fixed or pattern element a profile requires, at any depth. */
@@ -2490,7 +2633,7 @@ final class Profile {
       } else {
         for (Object g : got) {
           if (g instanceof Map) {
-            nx.addAll(asListOf(choice(M(g), key)));
+            nx.addAll(discStep(M(g), key));
           }
         }
       }
@@ -2536,6 +2679,16 @@ final class Profile {
       if (sk.types().contains(g.get("resourceType"))) {
         typed.add(g);
       }
+    }
+    if (eq(d.get("type"), "profile") && !sk.unloaded().isEmpty()) {
+      for (Map<String, Object> g : typed) {
+        for (Object u : asList(get(or(g.get("meta"), new LinkedHashMap<>()), "profile"))) {
+          if (sk.unloaded().contains(split(str(u), "|").get(0))) {
+            return true;
+          }
+        }
+      }
+      return false;
     }
     if (eq(d.get("type"), "type") || sk.profiles().isEmpty()) {
       return !typed.isEmpty();

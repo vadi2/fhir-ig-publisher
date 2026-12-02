@@ -464,12 +464,7 @@ final class Build {
         }
       }
       for (String prof : unique) {
-        claims.computeIfAbsent(prof, k -> new ArrayList<>()).add(new Object[] {size, ref});
-        Object[] cur = examples.get(prof);
-        if (size > (cur == null ? 0 : (Long) cur[0])) {
-          examples.put(prof, new Object[] {size, ref});
-          claimed.put(prof, entry ? x : null);
-        }
+        claims.computeIfAbsent(prof, k -> new ArrayList<>()).add(new Object[] {size, ref, fields(x), entry ? x : null});
       }
     }
   }
@@ -571,6 +566,20 @@ final class Build {
         bundledFound.addAll(found.subList(1, found.size()));
       }
       claim(bundledFound, true, declared);
+      for (Map.Entry<String, List<Object[]>> en : claims.entrySet()) {
+        long most = 0;
+        for (Object[] c : en.getValue()) {
+          most = Math.max(most, (Long) c[2]);
+        }
+        Object[] pick = null;
+        for (Object[] c : en.getValue()) {
+          if ((Long) c[2] * 3 >= most * 2 && (pick == null || (Long) c[0] > (Long) pick[0])) {
+            pick = c;
+          }
+        }
+        examples.put(en.getKey(), new Object[] {pick[0], pick[1]});
+        claimed.put(en.getKey(), M(pick[3]));
+      }
     }
     Object[] e = examples.get(url);
     return e == null ? null : (String) e[1];
@@ -630,13 +639,24 @@ final class Build {
   }
 
   private String part(Object v, Map<Object, Object> codes, Object container) {
+    if (v instanceof List && !L(v).isEmpty() && L(v).get(0) instanceof Map && M(L(v).get(0)).containsKey("reference")) {
+      v = L(v).get(0);
+    }
+    List<Object> vs = asListOf(v);
+    if (!vs.isEmpty() && vs.stream().allMatch(x -> x instanceof String)) {
+      // a canonical names what it points to; a text or code is said as is
+      String local = canonical(vs.get(0));
+      String text = local != null ? describe(local, null) : ((String) vs.get(0)).contains("://") ? "" : clip(fmt(v, codes));
+      return local != null && !partition(text, ": ")[2].isEmpty() ? partition(text, ": ")[2] : text;
+    }
     Object ref = v instanceof Map ? get(v, "reference") : null;
     ref = ref instanceof Map ? get(ref, "reference") : ref;
     if (ref instanceof String) {
       Object inner = get(v, "reference") instanceof Map ? get(v, "reference") : v;
       String text = get(inner, "display") instanceof String ? (String) get(inner, "display") : describe((String) ref, container);
+      // a reference to nothing in the guide says nothing about this resource
       String after = partition(text, ": ")[2];
-      return !after.isEmpty() ? after : text;
+      return text.equals(ref) ? "" : !after.isEmpty() ? after : text;
     }
     return fmt(v, codes);
   }
@@ -653,7 +673,7 @@ final class Build {
   private String what(Map<String, Object> r, List<String> keys, Map<Object, Object> codes, Object container) {
     for (String k : keys) {
       Object f = first(r, k);
-      if (f instanceof Map || f instanceof List) {
+      if (f instanceof Map || f instanceof List || k.equals("description") && f instanceof String) {
         String p = part(first(r, k), codes, container);
         if (T(p)) {
           return p;
@@ -706,7 +726,9 @@ final class Build {
           break;
         }
       }
-      return T(label) ? (String) label : fmt(n0);
+      if (T(label) || T(fmt(n0))) {
+        return T(label) ? (String) label : fmt(n0);
+      }
     }
     if (T(title)) {
       return str(title);

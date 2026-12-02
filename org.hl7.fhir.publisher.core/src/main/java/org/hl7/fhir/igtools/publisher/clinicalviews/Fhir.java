@@ -37,9 +37,10 @@ final class Fhir {
     "ImplementationGuide", "CapabilityStatement", "SearchParameter", "OperationDefinition", "StructureMap", "package", "expansions", "qa");
   static final Set<String> PRIMITIVES = Set.of("instant", "markdown", "canonical", "uri", "url", "string", "code", "id", "oid", "uuid", "base64Binary");
   static final List<String> DESCRIBE_KEYS = List.of("code", "vaccineCode", "recommendation.vaccineCode", "medication", "suppliedItem.item",
-    "item.concept", "itemCodeableConcept", "relationship", "type", "class", "category", "productCode", "ingredient.item",
-    "practitioner", "organization", "agent.who", "subject");
-  static final int WHAT_KEYS = 13;
+    "item.concept", "itemCodeableConcept", "substance.code", "administrableDoseForm", "event", "description", "relationship", "type", "class",
+    "category", "diagnosis.condition", "instantiatesCanonical", "protocol", "productCode", "ingredient.item", "payor",
+    "practitioner", "organization", "agent.who", "patient", "subject", "telecom");
+  static final int WHAT_KEYS = 21;
   static final Set<String> CONTACT_SYSTEMS = Set.of("phone", "fax", "email", "pager", "url", "sms", "other");
   static final Set<String> ADDRESS_KEYS = Set.of("id", "extension", "use", "type", "text", "line", "city", "district", "state", "postalCode", "country", "period");
   static final Map<String, String> KIND_WORDS = map("link", "reference", "coded", "code", "text", "text", "date", "date", "datetime", "date and time",
@@ -908,7 +909,7 @@ final class Fhir {
         return slice(sv, 0, 5);
       }
       if (sv.startsWith("<div")) {
-        return strip(sub("\\s+", " ", unescape(sub("<[^>]+>", " ", sv))));
+        return clip(strip(sub("\\s+", " ", unescape(sub("<[^>]+>", " ", sv)))));
       }
       return T(codes.get(sv)) ? s(codes.get(sv)) : sv;
     }
@@ -993,6 +994,16 @@ final class Fhir {
     }
     if (m.containsKey("concept") || (m.containsKey("reference") && m.get("reference") instanceof Map)) {
       return or(fmt(m.get("concept"), codes), fmt(m.get("reference"), codes));
+    }
+    Set<String> keys = new HashSet<>();
+    for (String k : m.keySet()) {
+      if (!k.startsWith("_") && !k.equals("id") && !k.equals("extension")) {
+        keys.add(k);
+      }
+    }
+    if (m.get("text") instanceof String && Set.of("text", "time", "authorReference", "authorString").containsAll(keys) && m.size() > 1) {
+      // an Annotation: the note first, then who wrote it and when
+      return joinTruthy(", ", Arrays.asList(s(langText(m, "text")), fmt(choice(m, "author"), codes), fmt(m.get("time"))));
     }
     boolean asNeeded = false;
     for (String k : m.keySet()) {
@@ -1136,11 +1147,65 @@ final class Fhir {
       Object x = en.getValue();
       parts.add(x instanceof Boolean ? humanize(sub("Boolean$", "", k)) + ": " + fmt(x) : fmt(x, codes));
     }
-    String out = joinTruthy(", ", parts);
-    if (len(out) <= 200) {
+    return clip(joinTruthy(", ", parts));
+  }
+
+  static String clip(String text) {
+    return len(text) <= 200 ? text : rpartitionHead(slice(text, 0, 200)) + " ...";
+  }
+
+  /** Example values for the data table, saying when there are more than it lists. */
+  static String listing(List<String> vals) {
+    return vals.size() <= 5 ? String.join(", ", vals) : String.join(", ", vals.subList(0, 4)) + ", ...";
+  }
+
+  /** How many different fields an example fills, leaving out narrative. */
+  static long fields(Object r) {
+    Set<String> out = new HashSet<>();
+    fieldPaths(r, "", out);
+    return out.size();
+  }
+
+  private static void fieldPaths(Object v, String at, Set<String> out) {
+    if (v instanceof Map) {
+      for (Map.Entry<String, Object> en : M(v).entrySet()) {
+        if (!(en.getValue() instanceof Map && M(en.getValue()).containsKey("div"))) {
+          fieldPaths(en.getValue(), at + "." + en.getKey(), out);
+        }
+      }
+    } else if (v instanceof List) {
+      for (Object x : L(v)) {
+        fieldPaths(x, at, out);
+      }
+    } else {
+      out.add(at);
+    }
+  }
+
+  /** A discriminator path's segments, keeping extension('url') and ofType(X) whole and dropping $this. */
+  static List<String> discPath(String path) {
+    List<String> out = new ArrayList<>();
+    for (String x : findall("(?:[^.(]|\\([^)]*\\))+", path)) {
+      if (!x.equals("$this")) {
+        out.add(x);
+      }
+    }
+    return out;
+  }
+
+  /** The values at one discriminator segment: a child, the extensions with a url, or the value itself for ofType(). */
+  static List<Object> discStep(Map<String, Object> o, String key) {
+    Matcher m = re("(\\w+)\\('([^']*)'\\)").matcher(key);
+    if (m.matches()) {
+      List<Object> out = new ArrayList<>();
+      for (Object x : asList(o.get(m.group(1)))) {
+        if (x instanceof Map && eq(get(x, "url"), m.group(2))) {
+          out.add(x);
+        }
+      }
       return out;
     }
-    return rpartitionHead(slice(out, 0, 200)) + " ...";
+    return key.startsWith("ofType(") ? listOf(o) : asList(choice(o, key));
   }
 
   /** s.rsplit(' ', 1)[0]. */
