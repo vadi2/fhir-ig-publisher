@@ -38,6 +38,7 @@ final class Profile {
   List<String> extStack = new ArrayList<>();
   boolean everything;
   private final Map<String, Boolean> visibleCache = new HashMap<>();
+  private final Map<String, List<Frame>> framesCache = new HashMap<>();
   final boolean noMs;
   final Set<String> msUnder = new HashSet<>();
   Map<String, Object> example;
@@ -332,7 +333,8 @@ final class Profile {
     }
     if (eid.endsWith("[x]") && slices.size() == 1 && types(e).size() <= 1) {
       Map<String, Object> n = node(id(slices.get(0)));
-      n.put("card", card(e));
+      // a required type slice makes the choice required
+      n.put("card", Math.max((long) num(e, "min", 0), (long) num(slices.get(0), "min", 0)) + ".." + str(e.get("max")));
       if (labels.containsKey(eid)) {
         n.put("label", labels.get(eid));
       }
@@ -825,7 +827,11 @@ final class Profile {
     if (!(system instanceof String) && fixedValue(e) instanceof Map) {
       system = M(fixedValue(e)).get("system");
     }
-    if (system instanceof String) {
+    if (!typ.equals("group")) {
+      String fs = String.join(", ", fixedSystems(e));
+      system = !fs.isEmpty() ? fs : system;
+    }
+    if (system instanceof String && T(system)) {
       n.put("system", system);
     }
     if (T(def) && !eq(def, shortO)) {
@@ -903,11 +909,14 @@ final class Profile {
         targets.addAll(list(t, "targetProfile"));
       }
     }
+    String vid = eid;
     if (types.equals(List.of("Extension"))) {
       Object[] info = extensionInfo(e);
       types = (List<String>) info[0];
-      binding = (Map<String, Object>) info[1];
+      // a binding on the extension element itself narrows its value
+      binding = T(binding.get("valueSet")) ? binding : (Map<String, Object>) info[1];
       targets = (List<Object>) info[2];
+      vid = byId.containsKey(eid + ".value[x]") ? eid + ".value[x]" : eid;
     }
     boolean heldResource = types.size() == 1 && !TYPE_MAP.containsKey(types.get(0))
       && eq(get(or(b.sdByUrl("http://hl7.org/fhir/StructureDefinition/" + types.get(0)), new LinkedHashMap<>()), "kind"), "resource");
@@ -988,7 +997,7 @@ final class Profile {
         }
       }
     }
-    String typ = heldResource ? "link" : TYPE_MAP.getOrDefault(code, "text");
+    String typ = heldResource || code.equals("canonical") && !targets.isEmpty() ? "link" : TYPE_MAP.getOrDefault(code, "text");
     if (code.equals("CodeableReference")) {
       typ = T(binding.get("valueSet")) ? "coded" : "link";
     }
@@ -1002,7 +1011,7 @@ final class Profile {
     }
     List<String> sliceSystems = new ArrayList<>();
     if (!T(binding.get("valueSet")) && Py.head(types, 1).equals(List.of("CodeableConcept"))) {
-      for (Map<String, Object> c : kidsOf(eid + ".coding")) {
+      for (Map<String, Object> c : kidsOf(vid + ".coding")) {
         Object cf = fixedValue(c);
         Object sy = cf instanceof Map ? get(cf, "system") : fixedValue(byId.get(id(c) + ".system"));
         if (isSlice(id(c)) && !eq(c.get("max"), "0") && sy instanceof String && !sliceSystems.contains(sy)) {
@@ -1010,10 +1019,37 @@ final class Profile {
         }
       }
     }
+    List<String> parts = new ArrayList<>();
+    if (types.equals(List.of("Coding"))) {
+      parts.add("system");
+    }
+    parts.add("coding.system");
+    parts.add("concept.coding.system");
+    // a system fixed on the part itself narrows the value set; one in a pattern comes with its code
+    Object pinned = null;
+    for (String k : parts) {
+      for (Frame f : frames(eid)) {
+        Object v = fixedValue(f.els().get(f.base() + "." + k));
+        if (pinned == null && v instanceof String) {
+          pinned = v;
+        }
+      }
+    }
+    Object loose = pinned;
+    if (!T(loose)) {
+      for (String k : parts) {
+        Object v = fixedPart(eid, k);
+        if (v instanceof String) {
+          loose = v;
+          break;
+        }
+      }
+    }
     if (typ.equals("text") || typ.equals("coded")) {
-      boolean codedFixed = !sliceSystems.isEmpty() || conditional
-        || (types.equals(List.of("Coding")) && fixedValue(byId.get(eid + ".system")) instanceof String)
-        || (fixedValue(e) instanceof Map && anyCode(fixedValue(e)));
+      Object fw = fixedPart(eid);
+      boolean codedFixed = !sliceSystems.isEmpty() || conditional || T(loose)
+        || (types.equals(List.of("Coding")) && fixedPart(eid, "code") instanceof String)
+        || (fw instanceof Map && anyCode(fw)) || !childFixed(vid, false).isEmpty();
       typ = (T(binding.get("valueSet")) || codedFixed) && (types.size() == 1 || List.of("CodeableConcept", "Coding", "code").contains(code)) ? "coded" : "text";
     }
     Object cfgType = get(mapOr(cfg.get("types")), eid);
@@ -1025,6 +1061,12 @@ final class Profile {
       n.put("typeText", String.join(" or ", types));
     } else if (typ.equals("text") && List.of("Range", "Timing", "Attachment").contains(code)) {
       n.put("typeText", code);
+    } else if (!namedProfiles(e).isEmpty()) {
+      List<String> names = new ArrayList<>();
+      for (String p : namedProfiles(e)) {
+        names.add(b.titleFor(p));
+      }
+      n.put("typeText", String.join(" or ", dedupe(names)));
     }
     if (!targets.isEmpty()) {
       List<String> names = new ArrayList<>();
@@ -1045,20 +1087,6 @@ final class Profile {
       on = onPart.get(0)[1];
       extraParts = onPart.subList(1, onPart.size());
     }
-    Object pinned = null;
-    List<String> pins = new ArrayList<>();
-    if (types.equals(List.of("Coding"))) {
-      pins.add(".system");
-    }
-    pins.add(".coding.system");
-    pins.add(".concept.coding.system");
-    for (String k : pins) {
-      Object v = fixedValue(byId.get(eid + k));
-      if (v instanceof String) {
-        pinned = v;
-        break;
-      }
-    }
     Map<String, Object> held = eid.contains(".coding:")
       ? (Map<String, Object>) or(get(or(byId.get(rpartition(eid, ".coding:")[0]), new LinkedHashMap<>()), "binding"), new LinkedHashMap<>())
       : new LinkedHashMap<>();
@@ -1066,8 +1094,8 @@ final class Profile {
       binding = held;
     }
     Map<Object, Object> codes = T(binding.get("valueSet")) ? addBinding(n, binding, on, pinned) : new LinkedHashMap<>();
-    if (typ.equals("coded") && !T(binding.get("valueSet")) && !conditional && T(pinned)) {
-      n.put("values", listOf("Any code from " + str(b.systemTitle(pinned))));
+    if (typ.equals("coded") && !T(binding.get("valueSet")) && !conditional && T(loose)) {
+      n.put("values", listOf("Any code from " + str(b.systemTitle(loose))));
     } else if (typ.equals("coded") && !T(binding.get("valueSet")) && !conditional && !sliceSystems.isEmpty()) {
       List<Object> vals = new ArrayList<>();
       for (String sy : sliceSystems) {
@@ -1153,19 +1181,16 @@ final class Profile {
       n.put("options", opts);
     }
     Object[] fixed = firstFixed(e);
-    if (fixed == null && typeCodes(e).equals(List.of("Extension"))) {
-      List<Object> xs = new ArrayList<>();
-      xs.add(byId.get(eid + ".value[x]"));
-      for (Map<String, Object> x : kidsOf(eid + ".value[x]")) {
-        if (isSlice(id(x))) {
-          xs.add(x);
-        }
-      }
-      for (Object x : xs) {
+    if (fixed == null) {
+      // an extension's value, the choice element of a type slice, the datatype profile
+      for (Frame f : frames(eid)) {
         if (fixed == null) {
-          fixed = firstFixed(x);
+          fixed = firstFixed(f.els().get(f.base()));
         }
       }
+    }
+    if (fixed == null && inherited(eid) != null) {
+      fixed = new Object[] {"pattern", inherited(eid)};
     }
     Object whole = fixed != null ? fixed[1] : null;
     if (fixed != null && fixed[1] instanceof Map && !anyCode(fixed[1])
@@ -1176,14 +1201,14 @@ final class Profile {
     if (fixed == null && code.equals("CodeableReference") && fixedValue(byId.get(eid + ".concept")) instanceof Map) {
       fixed = new Object[] {"pattern", fixedValue(byId.get(eid + ".concept"))};
     }
-    String conceptPath = eid + (code.equals("CodeableReference") ? ".concept" : "");
+    String conceptPath = vid + (code.equals("CodeableReference") ? ".concept" : "");
     if (fixed == null && typ.equals("coded") && !childFixed(conceptPath, false).isEmpty()) {
       fixed = new Object[] {"pattern", dict("coding", new ArrayList<Object>(childFixed(conceptPath, false)))};
     }
-    if (fixed == null && types.equals(List.of("Coding")) && fixedValue(byId.get(eid + ".code")) instanceof String) {
+    if (fixed == null && types.equals(List.of("Coding")) && fixedPart(eid, "code") instanceof String) {
       Map<String, Object> pat = new LinkedHashMap<>();
       for (String k : List.of("system", "code", "display")) {
-        Object v = fixedValue(byId.get(eid + "." + k));
+        Object v = fixedPart(eid, k);
         if (v instanceof String) {
           pat.put(k, v);
         }
@@ -1191,10 +1216,33 @@ final class Profile {
       fixed = new Object[] {"pattern", pat};
     }
     if (types.equals(List.of("Coding")) && fixed != null && fixed[1] instanceof Map && has(fixed[1], "code") && !T(get(fixed[1], "display"))
-      && fixedValue(byId.get(eid + ".display")) instanceof String) {
-      fixed = new Object[] {fixed[0], with(M(fixed[1]), "display", fixedValue(byId.get(eid + ".display")))};
+      && fixedPart(eid, "display") instanceof String) {
+      fixed = new Object[] {fixed[0], with(M(fixed[1]), "display", fixedPart(eid, "display"))};
     }
-    Object unit = or(fixedValue(byId.get(eid + ".unit")), fixedValue(byId.get(eid + ".code")));
+    if (fixed == null && typ.equals("quantity") && isNum(fixedPart(eid, "value"))) {
+      Map<String, Object> pat = new LinkedHashMap<>();
+      for (String k : List.of("comparator", "value", "unit", "code", "system", "currency")) {
+        Object v = fixedPart(eid, k);
+        if (v != null) {
+          pat.put(k, v);
+        }
+      }
+      fixed = new Object[] {"pattern", pat};
+    }
+    List<String> main = new ArrayList<>(VALUE_PARTS.getOrDefault(code, List.of()));
+    if (code.equals("CodeableConcept") && typ.equals("text")) {
+      main.add("text");
+    }
+    if (fixed == null) {
+      for (String rel : main) {
+        Object v = fixedPart(eid, rel);
+        if (v instanceof String) {
+          fixed = T(v) ? new Object[] {"fixed", v} : null;
+          break;
+        }
+      }
+    }
+    Object unit = or(fixedPart(eid, "unit"), fixedPart(eid, "code"));
     if (fixed != null && typ.equals("quantity") && fixed[1] instanceof Map && !has(fixed[1], "value")) {
       unit = unit instanceof String ? unit : or(get(fixed[1], "unit"), get(fixed[1], "code"));
       fixed = null;
@@ -1267,7 +1315,7 @@ final class Profile {
         if (!T(raw)) {
           xels = List.of(dict("id", ""));
         }
-        String vid = str(xels.get(0).get("id")) + ".value[x]";
+        vid = str(xels.get(0).get("id")) + ".value[x]";
         for (Map<String, Object> x : xels) {
           String xid = str(x.get("id"));
           if (xid.equals(vid) || (xid.startsWith(vid + ":") && !xid.substring(vid.length()).contains("."))) {
@@ -1298,13 +1346,22 @@ final class Profile {
       }
     }
     if (FIXED_PARTS.containsKey(code)) {
+      Set<String> done = new HashSet<>();
       for (String p : FIXED_PARTS.get(code)) {
-        Object fv = fixedValue(byId.get(eid + "." + p));
-        if (fv == null && whole instanceof Map) {
-          fv = get(whole, p);
+        String key = split(p, ".").get(0);
+        if (done.contains(key) || main.contains(key) || fixed != null && fixed[1] instanceof Map && M(fixed[1]).containsKey(key)) {
+          continue;
         }
-        if (fv == null && !childFixed(eid + "." + p, false).isEmpty()) {
-          fv = dict("coding", new ArrayList<Object>(childFixed(eid + "." + p, false)));
+        Object fv = fixedPart(eid, p);
+        if (fv == null && whole instanceof Map) {
+          List<Object> dug = dig(whole, split(p, "."));
+          fv = dug.isEmpty() ? null : dug.get(0);
+        }
+        if (fv == null && !childFixed(vid + "." + p, false).isEmpty()) {
+          fv = dict("coding", new ArrayList<Object>(childFixed(vid + "." + p, false)));
+        }
+        if (fv == null) {
+          fv = fixedTree(eid, p);
         }
         Object c = null;
         if (fv instanceof Map) {
@@ -1317,17 +1374,33 @@ final class Profile {
         } else if (fv instanceof String) {
           String csys = CODE_SYSTEMS.get(code + "|" + p);
           shown = csys != null ? dispOr(null, csys, fv, humanize((String) fv)) : fv;
+        } else if (fv instanceof Map || isNum(fv)) {
+          shown = fmt(noSystem(fv));
         } else {
           shown = null;
         }
-        if (T(shown)) {
+        if (T(shown) && p.equals(PART_BINDING.get(code)) && n.containsKey("vs")) {
+          // the fixed part is the one the field's value set binds, e.g. Money.currency
+          String title = str(get(n.get("vs"), "title"));
           List<Object> vals = new ArrayList<>();
           for (Object x : list(n, "values")) {
-            if (!str(x).startsWith(humanize(p) + ":")) {
+            if (!str(x).startsWith(title) && !in(split(str(x), " (").get(0), list(n, "options"))) {
               vals.add(x);
             }
           }
-          vals.add(humanize(p) + ": " + str(shown));
+          n.put("values", vals);
+          n.put("options", listOf(shown));
+          n.remove("more");
+        }
+        if (T(shown)) {
+          done.add(key);
+          List<Object> vals = new ArrayList<>();
+          for (Object x : list(n, "values")) {
+            if (!str(x).startsWith(humanize(key) + ":")) {
+              vals.add(x);
+            }
+          }
+          vals.add(humanize(key) + ": " + str(shown));
           n.put("values", vals);
         }
       }
@@ -1411,6 +1484,214 @@ final class Profile {
       }
     }
     return out;
+  }
+
+  /** Datatype profiles the element's type names, e.g. an Identifier profile; core ones such as SimpleQuantity add nothing. */
+  List<String> typeProfiles(Map<String, Object> e) {
+    List<String> types = types(e);
+    if (types.size() != 1 || types.get(0).equals("Extension") || !TYPE_MAP.containsKey(types.get(0))) {
+      return new ArrayList<>();
+    }
+    List<String> out = new ArrayList<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      for (Object p : list(t, "profile")) {
+        if (!str(p).startsWith("http://hl7.org/fhir/StructureDefinition/")) {
+          out.add(split(str(p), "|").get(0));
+        }
+      }
+    }
+    return dedupe(out);
+  }
+
+  /** Datatype profiles worth naming on the field: a choice of several, or one that fixes a part, such as an identifier system. */
+  List<String> namedProfiles(Map<String, Object> e) {
+    List<String> profs = !types(e).equals(List.of("Reference")) ? typeProfiles(e) : new ArrayList<>();
+    if (profs.size() == 1) {
+      List<Map<String, Object>> pels = elements(b.sdByUrl(profs.get(0)), "snapshot");
+      for (Map<String, Object> x : pels.subList(Math.min(1, pels.size()), pels.size())) {
+        if (fixedValue(x) != null && !id(x).endsWith(".url")) {
+          return profs;
+        }
+      }
+      return new ArrayList<>();
+    }
+    return profs;
+  }
+
+  record Frame(Map<String, Map<String, Object>> els, String base) {
+  }
+
+  static Map<String, Map<String, Object>> indexById(List<Map<String, Object>> els) {
+    Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+    for (Map<String, Object> x : els) {
+      out.put(id(x), x);
+    }
+    return out;
+  }
+
+  /**
+   * Where a field drawn as one has its parts constrained: the element, the choice element of a type slice, an extension's value,
+   * and the datatype profile of the element's type.
+   */
+  List<Frame> frames(String eid) {
+    if (framesCache.containsKey(eid)) {
+      return framesCache.get(eid);
+    }
+    Map<String, Object> e = or(byId.get(eid), new LinkedHashMap<>());
+    List<Frame> out = new ArrayList<>();
+    if (typeCodes(e).equals(List.of("Extension"))) {
+      String vid = eid + ".value[x]";
+      if (byId.containsKey(vid)) {
+        out.add(new Frame(byId, vid));
+        for (Map<String, Object> k : kidsOf(vid)) {
+          if (isSlice(id(k)) && !eq(k.get("max"), "0")) {
+            out.add(new Frame(byId, id(k)));
+          }
+        }
+      }
+      List<Map<String, Object>> xels = elements(extSd(e), "snapshot");
+      if (!xels.isEmpty()) {
+        Map<String, Map<String, Object>> xb = indexById(xels);
+        String xvid = id(xels.get(0)) + ".value[x]";
+        for (String x : xb.keySet()) {
+          if ((x.equals(xvid) || x.startsWith(xvid + ":") && !x.substring(xvid.length()).contains(".")) && !eq(xb.get(x).get("max"), "0")) {
+            out.add(new Frame(xb, x));
+          }
+        }
+      }
+    } else {
+      out.add(new Frame(byId, eid));
+      String[] hl = rpartition(eid, ".");
+      if (hl[2].contains(":") && split(hl[2], ":").get(0).endsWith("[x]")) {
+        out.add(new Frame(byId, hl[0] + "." + split(hl[2], ":").get(0)));
+      }
+      List<String> profs = typeProfiles(e);
+      List<Map<String, Object>> pels = profs.size() == 1 ? elements(b.sdByUrl(profs.get(0)), "snapshot") : List.of();
+      if (!pels.isEmpty()) {
+        out.add(new Frame(indexById(pels), id(pels.get(0))));
+      }
+    }
+    framesCache.put(eid, out);
+    return out;
+  }
+
+  /** Values the profile fixes for a part of a field drawn as one (rel such as 'system' or 'identifier.system'). */
+  List<Object> fixedParts(String eid, String rel) {
+    for (Frame f : frames(eid)) {
+      List<Object> v = partValues(f.els(), f.base(), rel);
+      if (!v.isEmpty()) {
+        return v;
+      }
+    }
+    return new ArrayList<>();
+  }
+
+  Object fixedPart(String eid, String rel) {
+    List<Object> v = fixedParts(eid, rel);
+    return v.isEmpty() ? null : v.get(0);
+  }
+
+  Object fixedPart(String eid) {
+    return fixedPart(eid, "");
+  }
+
+  /** A part's fixed value, put together from the values fixed on its own parts when it has none as a whole. */
+  Object fixedTree(String eid, String rel) {
+    Object v = fixedPart(eid, rel);
+    if (v != null) {
+      return v;
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (Frame f : frames(eid)) {
+      String pre = f.base() + "." + rel + ".";
+      for (String k : f.els().keySet()) {
+        if (!k.startsWith(pre)) {
+          continue;
+        }
+        String sub = k.substring(pre.length());
+        Map<String, Object> el = f.els().get(k);
+        if (!out.containsKey(sub) && !sub.contains(".") && !sub.contains(":") && !sub.equals("id") && !sub.equals("extension") && !eq(el.get("max"), "0")) {
+          Object x = fixedTree(eid, rel + "." + sub);
+          if (x != null) {
+            out.put(sub, eq(get(or(el.get("base"), el), "max"), "1") || x instanceof List ? x : listOf(x));
+          }
+        }
+      }
+    }
+    return out.isEmpty() ? null : out;
+  }
+
+  /** A value that a pattern on an enclosing element fixes for this one, e.g. the use in a HumanName slice's pattern. */
+  Object inherited(String eid) {
+    List<String> segs = new ArrayList<>();
+    String cur = eid;
+    while (true) {
+      String par = parentId(cur);
+      if (par.isEmpty() || par.equals(id(els.get(0)))) {
+        return null;
+      }
+      if (!isSlice(cur)) {
+        String name = rpartition(cur, ".")[2];
+        if (name.endsWith("[x]")) {
+          return null;
+        }
+        segs.add(0, name);
+      }
+      Object fv = fixedValue(byId.get(par));
+      if (fv instanceof Map) {
+        Object v = fv;
+        for (String s : segs) {
+          v = v instanceof Map ? M(v).get(s) : null;
+        }
+        if (v != null) {
+          return v;
+        }
+      }
+      cur = par;
+    }
+  }
+
+  /** The code or identifier systems the profile fixes for a field drawn as one, e.g. on Reference.identifier.system. */
+  List<String> fixedSystems(Map<String, Object> e) {
+    String eid = id(e);
+    List<String> types = types(e);
+    if (types.equals(List.of("Extension"))) {
+      types = (List<String>) extensionInfo(e)[0];
+    }
+    String code = types.size() == 1 ? types.get(0) : null;
+    List<Object> out;
+    if ("CodeableConcept".equals(code) || "CodeableReference".equals(code)) {
+      String rel = code.equals("CodeableReference") ? "concept.coding" : "coding";
+      out = new ArrayList<>(fixedParts(eid, rel + ".system"));
+      for (Frame f : frames(eid)) {
+        String pre = f.base() + "." + rel + ":";
+        for (Map.Entry<String, Map<String, Object>> en : f.els().entrySet()) {
+          String k = en.getKey();
+          if (k.startsWith(pre) && !k.substring(pre.length()).contains(".") && !eq(en.getValue().get("max"), "0")) {
+            out.addAll(partValues(f.els(), k, "system"));
+          }
+        }
+      }
+    } else {
+      String rel = "Reference".equals(code) ? "identifier.system" : "system";
+      out = new ArrayList<>(fixedParts(eid, rel));
+      List<String> profs = typeProfiles(e);
+      if (out.isEmpty() && profs.size() > 1) {
+        for (String p : profs) {
+          List<Map<String, Object>> pels = elements(b.sdByUrl(p), "snapshot");
+          if (!pels.isEmpty()) {
+            out.addAll(partValues(indexById(pels), id(pels.get(0)), rel));
+          }
+        }
+      }
+    }
+    List<String> res = new ArrayList<>();
+    for (Object x : dedupe(out)) {
+      if (x instanceof String) {
+        res.add((String) x);
+      }
+    }
+    return res;
   }
 
   List<Map<String, Object>> childFixed(String eid, boolean optional) {
@@ -1648,6 +1929,16 @@ final class Profile {
     for (Map<String, Object> x : xels) {
       String mine = eid + from(id(x), len(root));
       merged.add(byId.containsKey(mine) ? with(byId.get(mine), "id", x.get("id"), "path", x.get("path")) : x);
+    }
+    // parts the profile constrains below what the extension definition lists, e.g. a sub-extension's value[x].coding.code
+    Set<String> known = new HashSet<>();
+    for (Map<String, Object> x : xels) {
+      known.add(id(x));
+    }
+    for (Map<String, Object> x : els) {
+      if (id(x).startsWith(eid + ".") && !known.contains(root + from(id(x), len(eid)))) {
+        merged.add(with(x, "id", root + from(id(x), len(eid)), "path", str(xels.get(0).get("path")) + from(str(x.get("path")), len(str(e.get("path"))))));
+      }
     }
     Profile sub = new Profile(b, str(ext.get("id")), new LinkedHashMap<>(), with(ext, "snapshot", dict("element", merged)));
     sub.extStack = new ArrayList<>(extStack);

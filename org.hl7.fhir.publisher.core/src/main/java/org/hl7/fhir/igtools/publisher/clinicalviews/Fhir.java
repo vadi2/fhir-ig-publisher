@@ -59,10 +59,17 @@ final class Fhir {
   static final ThreadLocal<String> LANG = ThreadLocal.withInitial(() -> "en");
   static final ThreadLocal<String> DEFAULT_LANG = ThreadLocal.withInitial(() -> "en");
   static final List<String> PART_ORDER = List.of("type", "system", "code", "value", "contentType", "currency", "use");
-  static final Map<String, List<String>> FIXED_PARTS = Map.of("Identifier", List.of("type", "use"), "ContactPoint", List.of("system", "use"),
-    "Attachment", List.of("contentType"));
+  static final Map<String, List<String>> FIXED_PARTS = Map.of("Identifier", List.of("type", "use", "assigner.display", "assigner.reference",
+    "assigner.identifier.value"), "ContactPoint", List.of("system", "use"), "Attachment", List.of("contentType"),
+    "CodeableConcept", List.of("text"), "Money", List.of("currency"), "Ratio", List.of("numerator", "denominator"), "Reference", List.of("type"),
+    "HumanName", List.of("use"), "Address", List.of("use", "type"));
+  // the part that is the field's value, shown as 'Fixed: ...' when the profile fixes it
+  static final Map<String, List<String>> VALUE_PARTS = Map.of("Identifier", List.of("value"), "ContactPoint", List.of("value"),
+    "Annotation", List.of("text"), "Reference", List.of("display", "reference", "identifier.value"));
   static final Map<String, String> CODE_SYSTEMS = map("Identifier|use", "http://hl7.org/fhir/identifier-use",
-    "ContactPoint|system", "http://hl7.org/fhir/contact-point-system", "ContactPoint|use", "http://hl7.org/fhir/contact-point-use");
+    "ContactPoint|system", "http://hl7.org/fhir/contact-point-system", "ContactPoint|use", "http://hl7.org/fhir/contact-point-use",
+    "HumanName|use", "http://hl7.org/fhir/name-use", "Address|use", "http://hl7.org/fhir/address-use",
+    "Address|type", "http://hl7.org/fhir/address-type");
   static final Map<String, String> TYPE_WORDS = map("dateTime", "date and time", "boolean", "yes / no", "CodeableConcept", "coded", "Coding", "coded",
     "string", "text", "Timing", "schedule", "integer", "number", "decimal", "number", "Reference", "reference");
 
@@ -252,6 +259,65 @@ final class Fhir {
       }
     }
     return null;
+  }
+
+  /** The values at a path inside a fixed or pattern value, through every repetition. */
+  static List<Object> dig(Object v, List<String> segs) {
+    List<Object> vals = listOf(v);
+    for (String s : segs) {
+      List<Object> nx = new ArrayList<>();
+      for (Object y : vals) {
+        for (Object x : y instanceof List ? L(y) : listOf(y)) {
+          if (x instanceof Map && M(x).get(s) != null) {
+            nx.add(M(x).get(s));
+          }
+        }
+      }
+      vals = nx;
+    }
+    List<Object> out = new ArrayList<>();
+    for (Object y : vals) {
+      for (Object x : y instanceof List ? L(y) : listOf(y)) {
+        if (x != null) {
+          out.add(x);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Values fixed for a part of element base: on the part itself or in a pattern on an element between. */
+  static List<Object> partValues(Map<String, Map<String, Object>> els, String base, String rel) {
+    List<String> segs = rel.isEmpty() ? List.of() : split(rel, ".");
+    for (int i = segs.size(); i >= 0; i--) {
+      List<String> at = new ArrayList<>();
+      at.add(base);
+      at.addAll(segs.subList(0, i));
+      List<Object> v = dig(fixedValue(els.get(String.join(".", at))), segs.subList(i, segs.size()));
+      if (!v.isEmpty()) {
+        return v;
+      }
+    }
+    return new ArrayList<>();
+  }
+
+  /** A fixed part without its code or identifier system, which shows on its own line; the UCUM unity unit '1' says nothing. */
+  static Object noSystem(Object v) {
+    if (v instanceof Map) {
+      Map<String, Object> m = M(v);
+      Map<String, Object> out = new LinkedHashMap<>();
+      for (Map.Entry<String, Object> en : m.entrySet()) {
+        if (en.getKey().equals("system") || (en.getKey().equals("code") && eq(en.getValue(), "1") && eq(m.get("system"), "http://unitsofmeasure.org"))) {
+          continue;
+        }
+        Object x = noSystem(en.getValue());
+        if (x != null && !(x instanceof Map && M(x).isEmpty())) {
+          out.put(en.getKey(), x);
+        }
+      }
+      return out;
+    }
+    return v;
   }
 
   static Map<String, Object> normalize(Map<String, Object> sd) {
