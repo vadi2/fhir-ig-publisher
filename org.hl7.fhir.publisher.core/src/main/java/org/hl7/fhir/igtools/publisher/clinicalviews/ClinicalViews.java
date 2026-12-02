@@ -117,11 +117,20 @@ public class ClinicalViews {
         int c = str(get(x, "type", "")).compareTo(str(get(y, "type", "")));
         return c != 0 ? c : str(or(x.get("title"), get(x, "name", ""))).compareTo(str(or(y.get("title"), get(y, "name", ""))));
       });
+      List<String> bare = new ArrayList<>();
       for (Map<String, Object> sd : sds) {
         if (eq(sd.get("derivation"), "constraint") && eq(sd.get("kind"), "resource") && !T(sd.get("abstract"))
-          && !curated.contains(sd.get("id")) && sd.containsKey("snapshot")) {
-          views.add(autoView(b, sd));
+          && !curated.contains(sd.get("id"))) {
+          if (sd.containsKey("snapshot")) {
+            views.add(autoView(b, sd));
+          } else {
+            bare.add(str(sd.get("id")));
+          }
         }
+      }
+      if (!bare.isEmpty()) {
+        java.util.Collections.sort(bare);
+        b.warn(bare.size() + " resource profiles have no snapshot and get no view (build the guide to make one): " + String.join(", ", bare));
       }
     }
     List<Object> models = new ArrayList<>();
@@ -132,7 +141,16 @@ public class ClinicalViews {
       models.add(buildView(b, v, cfg.get("profiles")));
     }
     Map<String, Object> pkg = b.pkg;
-    Object guide = or(cfg.get("guideName"), b.ig.get("title"), b.ig.get("name"), pkg.get("title"), get(pkg, "name", "this guide"));
+    // a package without a title: the last part of its id that is not a FHIR version, as words
+    String name = "";
+    List<String> parts = split(str(or(pkg.get("name"), "")), ".");
+    for (int i = parts.size() - 1; i >= 0; i--) {
+      if (!fullmatch("r\\d+b?|stu\\d|fhir", parts.get(i))) {
+        name = parts.get(i);
+        break;
+      }
+    }
+    Object guide = or(cfg.get("guideName"), b.ig.get("title"), b.ig.get("name"), pkg.get("title"), !name.isEmpty() ? humanize(name) : "this guide");
     Map<String, Object> meta = new LinkedHashMap<>();
     meta.put("title", T(cfg.get("title")) ? cfg.get("title") : sameLang(LANG.get(), "en") ? str(guide) + " clinical views" : "");
     meta.put("intro", get(cfg, "intro", ""));
@@ -329,7 +347,7 @@ public class ClinicalViews {
           p.exampleRef = T(p.example) ? main.exampleRef : null;
         } else {
           p.example = T(ref) ? b.findInstance(ref, main.example) : null;
-          p.exampleRef = T(p.example) ? str(p.example.get("resourceType")) + "/" + str(p.example.get("id")) : null;
+          p.exampleRef = T(p.example) ? b.refOf(p.example) : null;
         }
       }
       List<Object> nodes = new ArrayList<>();
@@ -457,7 +475,7 @@ public class ClinicalViews {
           leftovers.add(n);
           p.pruneFx(n, new java.util.HashSet<>());
           own.accept(n, p);
-          b.warn(str(view.get("id")) + ": " + Profile.id(e) + " is not placed in any section; added to 'Other'");
+          b.warnEach(str(view.get("id")) + ": " + Profile.id(e) + " is not placed in any section; added to 'Other'");
         }
       }
     }
@@ -483,7 +501,7 @@ public class ClinicalViews {
     model.put("igPage", T(view.get("igPage")) ? view.get("igPage") : "StructureDefinition-" + str(sd.get("id")) + ".html");
     model.put("base", b.baseOf(sd));
     model.put("example", main.exampleRef);
-    model.put("examplePage", b.examplePage(main.exampleRef, null));
+    model.put("examplePage", b.examplePage(main.exampleRef, main.example));
     model.put("root", dict("label", get(view, "rootLabel", view.get("title")), "type", "group", "card", "1..1", "children", sections));
     Profile whole = null;
     if (!eq(view.get("kind"), "use-case")) {

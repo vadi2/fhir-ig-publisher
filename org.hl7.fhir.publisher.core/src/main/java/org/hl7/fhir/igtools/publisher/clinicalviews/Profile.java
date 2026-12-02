@@ -73,7 +73,7 @@ final class Profile {
     Set<String> kinds = new TreeSet<>(TYPE_MAP.values());
     for (Map.Entry<String, Object> en : mapOr(cfg.get("types")).entrySet()) {
       if (!kinds.contains(en.getValue()) && !everything) {
-        build.warn(pid + ": types " + en.getKey() + " = " + repr(en.getValue()) + " ignored; use one of " + String.join(", ", kinds));
+        build.warnEach(pid + ": types " + en.getKey() + " = " + repr(en.getValue()) + " ignored; use one of " + String.join(", ", kinds));
       }
     }
     this.flatten = new HashSet<>(list(cfg, "flatten"));
@@ -106,7 +106,8 @@ final class Profile {
       }
     }
     Object ex = or(cfg.get("example"), build.exampleFor(str(sd.get("url"))));
-    this.example = T(ex) ? build.instance(str(ex)) : null;
+    Map<String, Object> claimed = T(cfg.get("example")) ? null : build.claimed(str(sd.get("url")));
+    this.example = T(claimed) ? claimed : T(ex) ? build.instance(str(ex)) : null;
     this.exampleRef = T(this.example) ? str(ex) : null;
   }
 

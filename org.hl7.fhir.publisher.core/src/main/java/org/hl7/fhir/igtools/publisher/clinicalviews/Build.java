@@ -12,6 +12,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -64,6 +65,8 @@ final class Build {
   private Map<String, Path> depExamples;
   private final Map<Path, Object[]> internals = new HashMap<>();
 
+  private final Map<Id, String> refOf = new HashMap<>();
+  private final Map<String, Map<String, Object>> claimed = new HashMap<>();
   private Map<String, Object[]> examples;
   private Map<String, List<Object[]>> claims;
   private Map<String, Map<String, Object>> bundled;
@@ -92,6 +95,7 @@ final class Build {
     this.pkg = manifest == null ? new LinkedHashMap<>() : manifest;
     String name = str(or(pkg.get("name"), ""));
     String base = sub("\\.r\\d+b?$", "", name);
+    String canon = rstrip(str(or(pkg.get("canonical"), "")), "/");
     List<Map<String, Object>> mine = new ArrayList<>();
     for (Map<String, Object> g : igs) {
       if (eq(get(g, "packageId"), name)) {
@@ -107,7 +111,15 @@ final class Build {
     }
     if (mine.isEmpty()) {
       for (Map<String, Object> g : igs) {
-        if (!T(pkg) || (igs.size() == 1 && !has(g, "packageId"))) {
+        if (!canon.isEmpty() && str(get(g, "url", "")).startsWith(canon + "/")) {
+          mine.add(g);
+        }
+      }
+    }
+    if (mine.isEmpty()) {
+      // one IG published under another package name is still the guide's own, unless its canonical says otherwise
+      for (Map<String, Object> g : igs) {
+        if (!T(pkg) || (igs.size() == 1 && (!has(g, "packageId") || canon.isEmpty()))) {
           mine.add(g);
         }
       }
@@ -172,7 +184,15 @@ final class Build {
     }
   }
 
+  /** A warning, given once though the views are built again for each language. */
   void warn(String s) {
+    if (!warnings.contains(s)) {
+      warnings.add(s);
+    }
+  }
+
+  /** A warning given every time, as generate.py prints these directly. */
+  void warnEach(String s) {
     warnings.add(s);
   }
 
@@ -304,7 +324,7 @@ final class Build {
     while (copies.containsKey(new Id(r))) {
       r = copies.get(new Id(r));
     }
-    List<Object[]> homes = r instanceof Map ? bundleOf.getOrDefault(str(get(r, "resourceType")) + "/" + str(get(r, "id")), List.of()) : List.of();
+    List<Object[]> homes = r instanceof Map ? bundleOf.getOrDefault(refOf(M(r)), List.of()) : List.of();
     for (Object[] h : homes) {
       if (h[0] == r) {
         if (T(h[1])) {
@@ -322,6 +342,12 @@ final class Build {
       }
     }
     return homes.isEmpty() ? NO_BUNDLE : M(homes.get(0)[1]);
+  }
+
+  /** Type/id of an example instance; a Bundle entry without an id goes by the last part of its fullUrl. */
+  String refOf(Map<String, Object> x) {
+    String r = refOf.get(new Id(x));
+    return T(r) ? r : str(x.get("resourceType")) + "/" + str(x.get("id"));
   }
 
   Map<String, Object> instance(String ref) {
@@ -411,7 +437,7 @@ final class Build {
     if (within != null && !(mine && (str(get(within, "resourceType")) + "/" + str(get(within, "id"))).equals(ref))) {
       Map<String, Object> home = bundleFor(within);
       for (Object x : home.values()) {
-        if (x instanceof Map && (str(get(x, "resourceType")) + "/" + str(get(x, "id"))).equals(ref)) {
+        if (x instanceof Map && refOf(M(x)).equals(ref)) {
           return fullPage.get(new Id(home));
         }
       }
@@ -419,17 +445,30 @@ final class Build {
     return mine ? name : bundlePage.get(ref);
   }
 
-  private void claim(List<Object[]> found) {
+  private void claim(List<Object[]> found, boolean entry, Map<String, List<Object>> declared) {
     for (Object[] xs : found) {
       Map<String, Object> x = M(xs[0]);
       long size = (Long) xs[1];
-      for (Object profO : list(get(x, "meta", new LinkedHashMap<>()), "profile")) {
-        String prof = split(str(profO), "|").get(0);
-        String ref = str(x.get("resourceType")) + "/" + str(x.get("id"));
+      String ref = (String) xs[2];
+      // the IG may list a Bundle as an example of a profile on one of its entries
+      List<Object> profs = new ArrayList<>(list(get(x, "meta", new LinkedHashMap<>()), "profile"));
+      for (Object p : declared.getOrDefault(ref, List.of())) {
+        if (eq(get(or(byUrl.get(p), new LinkedHashMap<>()), "type", x.get("resourceType")), x.get("resourceType"))) {
+          profs.add(p);
+        }
+      }
+      LinkedHashSet<String> unique = new LinkedHashSet<>();
+      for (Object p : profs) {
+        if (p instanceof String) {
+          unique.add(split((String) p, "|").get(0));
+        }
+      }
+      for (String prof : unique) {
         claims.computeIfAbsent(prof, k -> new ArrayList<>()).add(new Object[] {size, ref});
         Object[] cur = examples.get(prof);
         if (size > (cur == null ? 0 : (Long) cur[0])) {
           examples.put(prof, new Object[] {size, ref});
+          claimed.put(prof, entry ? x : null);
         }
       }
     }
@@ -444,6 +483,26 @@ final class Build {
       bundlePage = new HashMap<>();
       fullPage = new HashMap<>();
       Map<String, Object[]> best = new LinkedHashMap<>();
+      Map<String, List<Object>> declared = new HashMap<>();
+      List<Object[]> bundledFound = new ArrayList<>();
+      List<Object> listed = new ArrayList<>(list(getm(ig, "definition"), "resource"));
+      for (Object pk : list(ig, "package")) {
+        listed.addAll(list(pk, "resource"));
+      }
+      for (Object res : listed) {
+        Object refO = res instanceof Map ? get(or(get(res, "reference"), new LinkedHashMap<>()), "reference") : null;
+        if (!T(refO)) {
+          continue;
+        }
+        String ref = str(refO);
+        for (Object prof : asList(or(get(res, "exampleCanonical"), T(get(res, "isExample")) ? get(res, "profile") : null))) {
+          declared.computeIfAbsent(ref, k -> new ArrayList<>()).add(prof);
+        }
+        String exampleFor = partition(str(or(get(or(get(res, "exampleFor"), new LinkedHashMap<>()), "reference"), "")), "/")[2];
+        if (sds.containsKey(exampleFor)) {
+          declared.computeIfAbsent(ref, k -> new ArrayList<>()).add(sds.get(exampleFor).get("url"));
+        }
+      }
       for (Path f : glob(out, "*-*.json")) {
         if (CONFORMANCE.contains(split(f.getFileName().toString(), "-").get(0))) {
           continue;
@@ -470,10 +529,11 @@ final class Build {
           fsize = 0;
         }
         List<Object[]> found = new ArrayList<>();
-        found.add(new Object[] {r, fsize});
+        found.add(new Object[] {r, fsize, str(r.get("resourceType")) + "/" + str(r.get("id"))});
         List<Map<String, Object>> entries = new ArrayList<>();
         for (Object e : list(r, "entry")) {
-          if (eq(r.get("resourceType"), "Bundle") && e instanceof Map && get(e, "resource") instanceof Map && has(get(e, "resource"), "id")) {
+          if (eq(r.get("resourceType"), "Bundle") && e instanceof Map && get(e, "resource") instanceof Map
+            && (has(get(e, "resource"), "id") || get(e, "fullUrl") instanceof String)) {
             entries.add(M(e));
           }
         }
@@ -485,29 +545,41 @@ final class Build {
         }
         for (Map<String, Object> e : entries) {
           Map<String, Object> x = M(e.get("resource"));
-          String ref = str(x.get("resourceType")) + "/" + str(x.get("id"));
+          if (!x.containsKey("id")) {
+            List<String> parts = Arrays.asList(((String) e.get("fullUrl")).split("[/:]", -1));
+            refOf.put(new Id(x), str(x.get("resourceType")) + "/" + parts.get(parts.size() - 1));
+          }
+          String ref = refOf(x);
           bundleOf.computeIfAbsent(ref, k -> new ArrayList<>()).add(new Object[] {x, full});
+          // one copy per Type/id across Bundles: one that claims a profile, then the largest
           boolean claims = T(get(get(x, "meta", new LinkedHashMap<>()), "profile"));
           long size = jsonDumpsLen(x);
-          Object[] cur = best.getOrDefault(ref, new Object[] {false, 0L});
-          boolean bigger = claims != (Boolean) cur[0] ? claims : size > (Long) cur[1];
-          if (!Files.exists(out.resolve(ref.replace("/", "-") + ".json")) && bigger) {
-            bundled.put(ref, x);
-            bundlePage.put(ref, stem(f));
-            best.put(ref, new Object[] {claims, size});
+          if (!Files.exists(out.resolve(ref.replace("/", "-") + ".json"))) {
+            Object[] cur = best.getOrDefault(ref, new Object[] {false, 0L});
+            boolean bigger = claims != (Boolean) cur[0] ? claims : size > (Long) cur[1];
+            if (bigger) {
+              bundled.put(ref, x);
+              bundlePage.put(ref, stem(f));
+              best.put(ref, new Object[] {claims, size});
+            }
+            // each copy claims its own profiles, so Bundles reusing an id each keep their example
+            found.add(new Object[] {x, size, ref});
           }
           fullPage.put(new Id(full), stem(f));
         }
-        claim(found);
+        claim(found.subList(0, 1), false, declared);
+        bundledFound.addAll(found.subList(1, found.size()));
       }
-      List<Object[]> fromBundles = new ArrayList<>();
-      for (Map.Entry<String, Object[]> en : best.entrySet()) {
-        fromBundles.add(new Object[] {bundled.get(en.getKey()), en.getValue()[1]});
-      }
-      claim(fromBundles);
+      claim(bundledFound, true, declared);
     }
     Object[] e = examples.get(url);
     return e == null ? null : (String) e[1];
+  }
+
+  /** The very Bundle entry picked as the profile's example, when Bundles hold other copies of its Type/id. */
+  Map<String, Object> claimed(String url) {
+    exampleFor(url);
+    return claimed.get(url);
   }
 
   List<String> instancesOf(String url) {
@@ -516,7 +588,9 @@ final class Build {
     l.sort((a, b) -> Long.compare((Long) b[0], (Long) a[0]));
     List<String> out = new ArrayList<>();
     for (Object[] x : l) {
-      out.add((String) x[1]);
+      if (!out.contains((String) x[1])) {
+        out.add((String) x[1]);
+      }
     }
     return out;
   }
@@ -549,7 +623,7 @@ final class Build {
     Map<String, Object> r = ref.contains("/") || ref.startsWith("urn:") ? findInstance(ref, within) : null;
     String text = T(r) ? summarize(r, null) : null;
     if (!T(text)) {
-      text = T(r) && ref.startsWith("urn:") ? str(r.get("resourceType")) + "/" + str(r.get("id")) : ref;
+      text = T(r) && ref.startsWith("urn:") ? refOf(r) : ref;
     }
     describeCache.put(key, text);
     return text;
@@ -678,18 +752,6 @@ final class Build {
     return url instanceof String ? canon.get(split((String) url, "|").get(0)) : null;
   }
 
-  private List<String> packageNames(String prefixGlob, java.util.function.Predicate<Path> ok) {
-    List<String> names = new ArrayList<>();
-    for (Path pd : packageDirs) {
-      for (Path x : glob(pd, prefixGlob)) {
-        if (ok.test(x)) {
-          names.add(x.getFileName().toString());
-        }
-      }
-    }
-    return names;
-  }
-
   Map<String, Path> packages() {
     if (pkgs == null) {
       pkgs = new LinkedHashMap<>();
@@ -711,53 +773,97 @@ final class Build {
         }
       }
       own = new LinkedHashMap<>(pkgs);
-      List<String> deps = new ArrayList<>();
-      deps.add("hl7.fhir." + core + ".core#" + fv);
+      // the IG's dependsOn, then package.json's (a package may have no IG resource, or a stale one), then theirs in turn
+      Map<String, List<String>> direct = new LinkedHashMap<>();
       for (Object d : list(ig, "dependsOn")) {
-        Object pid = get(d, "packageId");
-        String ver = str(or(get(d, "version"), ""));
-        if (T(pid) && !ver.isEmpty() && !ver.endsWith(".x")) {
-          deps.add(str(pid) + "#" + ver);
-        } else if (T(pid)) {
-          List<String> cached = packageNames(str(pid) + "#" + (ver.isEmpty() ? "" : ver.substring(0, ver.length() - 1)) + "*",
-            x -> Files.isDirectory(x.resolve("package")));
-          cached.sort((a, b) -> semverCompare(a.substring(a.indexOf('#') + 1), b.substring(b.indexOf('#') + 1)));
-          deps.add(!cached.isEmpty() ? cached.get(cached.size() - 1) : !ver.isEmpty() ? str(pid) + "#" + ver : str(pid) + " (any version)");
+        if (T(get(d, "packageId"))) {
+          direct.computeIfAbsent(str(get(d, "packageId")), k -> new ArrayList<>()).add(str(or(get(d, "version"), "")));
         }
       }
-      for (String dep : deps) {
-        Path p = null;
+      for (Map.Entry<String, Object> d : Profile.mapOr(pkg.get("dependencies")).entrySet()) {
+        direct.computeIfAbsent(d.getKey(), k -> new ArrayList<>()).add(str(or(d.getValue(), "")));
+      }
+      Set<String> depIds = new HashSet<>();
+      Object self = pkg.get("name");
+      List<String> dirs = new ArrayList<>();
+      for (Path d : packageDirs) {
+        dirs.add(d.toString());
+      }
+      Path corePath = findPackage("hl7.fhir." + core + ".core", List.of(fv), false);
+      if (corePath == null) {
+        // the exact core release may not be published (STU3 profiles say 3.0.1, the package is 3.0.2)
+        List<Path> near = new ArrayList<>();
         for (Path d : packageDirs) {
-          if (Files.isDirectory(d.resolve(dep).resolve("package"))) {
-            p = d.resolve(dep).resolve("package");
-            break;
-          }
-        }
-        if (p == null && dep.equals(deps.get(0))) {
-          List<Path> near = new ArrayList<>();
-          for (Path d : packageDirs) {
-            for (Path x : glob(d, "hl7.fhir." + core + ".core#" + head(fv, 3) + ".*")) {
-              if (Files.isDirectory(x.resolve("package"))) {
-                near.add(x);
-              }
+          for (Path x : glob(d, "hl7.fhir." + core + ".core#" + head(fv, 3) + ".*")) {
+            if (Files.isDirectory(x.resolve("package"))) {
+              near.add(x);
             }
           }
-          near.sort((a, b) -> semverCompare(split(a.getFileName().toString(), "#").get(1), split(b.getFileName().toString(), "#").get(1)));
-          p = near.isEmpty() ? null : near.get(near.size() - 1).resolve("package");
         }
-        if (p == null) {
-          List<String> dirs = new ArrayList<>();
-          for (Path d : packageDirs) {
-            dirs.add(d.toString());
-          }
-          warn("package " + dep + " not found in " + String.join(", ", dirs) + "; its value sets show by name only");
+        near.sort((a, b) -> semverCompare(split(a.getFileName().toString(), "#").get(1), split(b.getFileName().toString(), "#").get(1)));
+        corePath = near.isEmpty() ? null : near.get(near.size() - 1).resolve("package");
+      }
+      if (corePath != null) {
+        corePkg = corePath;
+      } else {
+        warn("package hl7.fhir." + core + ".core#" + fv + " not found in " + String.join(", ", dirs) + "; its value sets show by name only");
+      }
+      List<Object[]> queue = new ArrayList<>();
+      Set<List<String>> seenDeps = new HashSet<>();
+      for (Map.Entry<String, List<String>> d : direct.entrySet()) {
+        if (!d.getKey().equals(self)) {
+          queue.add(new Object[] {d.getKey(), d.getValue(), true});
+          seenDeps.add(List.of(d.getKey(), d.getValue().get(0)));
+        }
+      }
+      List<Path> found = new ArrayList<>();
+      if (corePath != null) {
+        found.add(corePath);
+      }
+      List<String> missing = new ArrayList<>();
+      while (!queue.isEmpty()) {
+        Object[] q = queue.remove(0);
+        String pid = (String) q[0];
+        List<String> vers = (List<String>) q[1];
+        boolean top = (Boolean) q[2];
+        if (fullmatch("hl7\\.fhir\\.r\\d+b?\\.(core|examples)", pid)) {
           continue;
         }
-        if (!dep.equals(deps.get(0))) {
-          depPkgs.add(p);
-        } else {
-          corePkg = p;
+        Path p = findPackage(pid, vers, !depIds.contains(pid));
+        if (p == null && top) {
+          warn("package " + pid + "#" + (vers.get(0).isEmpty() ? "any version" : vers.get(0)) + " not found in " + String.join(", ", dirs)
+            + "; its value sets show by name only");
+        } else if (p == null && !depIds.contains(pid)) {
+          missing.add(pid + "#" + vers.get(0));
         }
+        if (p == null || found.contains(p)) {
+          continue;
+        }
+        Map<String, Object> meta = Files.exists(p.resolve("package.json")) ? M(load(p.resolve("package.json"))) : new LinkedHashMap<>();
+        if (!top) {
+          boolean same = false;
+          for (Object v : asList(or(meta.get("fhirVersions"), fv))) {
+            same = same || head(str(v), 3).equals(head(fv, 3));
+          }
+          if (!same) {
+            continue;
+          }
+        }
+        found.add(p);
+        depPkgs.add(p);
+        depIds.add(pid);
+        for (Map.Entry<String, Object> d : Profile.mapOr(meta.get("dependencies")).entrySet()) {
+          List<String> key = List.of(d.getKey(), str(d.getValue()));
+          if (!d.getKey().equals(self) && !seenDeps.contains(key)) {
+            seenDeps.add(key);
+            queue.add(new Object[] {d.getKey(), List.of(str(d.getValue())), false});
+          }
+        }
+      }
+      if (!missing.isEmpty()) {
+        warn(missing.size() + " indirect dependencies not found, their value sets show by name only: " + String.join(", ", missing));
+      }
+      for (Path p : found) {
         Path idx = p.resolve(".index.json");
         List<Object[]> files = new ArrayList<>();
         if (Files.exists(idx)) {
@@ -790,6 +896,55 @@ final class Build {
       }
     }
     return pkgs;
+  }
+
+  /**
+   * The folder of package pid at the first of versions that is cached; else at the newest version matching a .x
+   * wildcard, or with near at the cached version nearest the first one asked for
+   */
+  Path findPackage(String pid, List<String> versions, boolean near) {
+    for (String ver : versions) {
+      for (Path d : packageDirs) {
+        if (!ver.isEmpty() && Files.isDirectory(d.resolve(pid + "#" + ver).resolve("package"))) {
+          return d.resolve(pid + "#" + ver).resolve("package");
+        }
+      }
+    }
+    Map<String, Path> byVersion = new LinkedHashMap<>();
+    for (Path d : packageDirs) {
+      for (Path x : glob(d, pid + "#*")) {
+        if (Files.isDirectory(x.resolve("package"))) {
+          byVersion.put(partition(x.getFileName().toString(), "#")[2], x.resolve("package"));
+        }
+      }
+    }
+    List<String> cached = new ArrayList<>(byVersion.keySet());
+    cached.sort(Fhir::semverCompare);
+    String ver = versions.isEmpty() ? "" : versions.get(0);
+    Path wild = null;
+    for (String v : cached) {
+      if (ver.endsWith(".x") && v.startsWith(ver.substring(0, ver.length() - 1))) {
+        wild = byVersion.get(v);
+      }
+    }
+    if (wild != null || cached.isEmpty()) {
+      return wild;
+    }
+    if (!search("^\\d", ver)) {
+      return byVersion.get(cached.get(cached.size() - 1));
+    }
+    if (!near) {
+      return null;
+    }
+    String v = cached.get(cached.size() - 1);
+    for (String c : cached) {
+      if (semverCompare(c, ver) >= 0) {
+        v = c;
+        break;
+      }
+    }
+    warn("package " + pid + "#" + ver + " not found, using " + pid + "#" + v + " instead");
+    return byVersion.get(v);
   }
 
   Object display(Object system, Object code) {
