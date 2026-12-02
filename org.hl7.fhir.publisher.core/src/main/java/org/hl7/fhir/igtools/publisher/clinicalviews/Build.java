@@ -250,14 +250,20 @@ final class Build {
   Object load(Path f) {
     Object r = parsed.get(f);
     if (r == null) {
-      r = parse(readText(f), f.toString());
-      if (!LANG.get().equals(DEFAULT_LANG.get()) && r instanceof Map && T(get(r, "resourceType"))
-        && !sameLang(or(get(r, "language"), DEFAULT_LANG.get()), LANG.get())) {
-        localise(r);
-      }
+      r = read(f);
       parsed.put(f, r);
     }
     return deepCopy(r);
+  }
+
+  /** load without the cache, for files read once in bulk. */
+  Object read(Path f) {
+    Object r = parse(readText(f), f.toString());
+    if (!LANG.get().equals(DEFAULT_LANG.get()) && r instanceof Map && T(get(r, "resourceType"))
+      && !sameLang(or(get(r, "language"), DEFAULT_LANG.get()), LANG.get())) {
+      localise(r);
+    }
+    return r;
   }
 
   static String stem(Path f) {
@@ -1133,7 +1139,7 @@ final class Build {
       for (Path f : files) {
         Object vs;
         try {
-          vs = load(f);
+          vs = read(f);
         } catch (ValueError e) {
           continue;
         }

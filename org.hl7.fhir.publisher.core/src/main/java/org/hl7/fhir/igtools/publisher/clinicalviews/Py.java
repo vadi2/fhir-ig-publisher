@@ -863,7 +863,7 @@ final class Py {
       "aring", "å", "Aring", "Å", "szlig", "ß", "eacute", "é", "egrave", "è", "agrave", "à", "aacute", "á",
       "ccedil", "ç", "ntilde", "ñ", "oslash", "ø", "Oslash", "Ø", "aelig", "æ", "AElig", "Æ", "sup2", "²",
       "sup3", "³", "frac12", "½", "frac14", "¼", "frac34", "¾", "alpha", "α", "beta", "β", "gamma", "γ",
-      "delta", "δ", "mu", "μ"};
+      "delta", "δ", "mu", "μ", "ast", "*"};
     for (int i = 0; i < e.length; i += 2) {
       ENTITIES.put(e[i], e[i + 1]);
     }
