@@ -989,18 +989,61 @@ final class Profile {
         ownerId = head;
       }
       List<String> os = split(last(ownerId, "."), ":");
-      String owner = str(or(labels.get(ownerId), humanize(os.get(os.size() - 1))));
-      String label = str(n.get("label"));
-      if (!labels.containsKey(xid) && lower(owner).equals(lower(label))) {
-        String kind = KIND_WORDS.getOrDefault(str(n.get("type")), "detail");
-        List<String> ow = splitWs(lower(owner));
-        n.put("label", owner + " " + (ow.get(ow.size() - 1).equals(kind) ? "extension" : kind));
-      } else if (!labels.containsKey(xid) && !lower(label).contains(lower(owner))) {
-        n.put("label", owner + " " + lower(head(label, 1)) + from(label, 1));
+      String owner = byId.containsKey(ownerId) ? str(label(byId.get(ownerId))) : str(or(labels.get(ownerId), humanize(os.get(os.size() - 1))));
+      if (!labels.containsKey(xid)) {
+        n.put("label", ownedLabel(owner, n, x));
       }
       out.add(n);
     }
     return out;
+  }
+
+  /** An extension's label with its owner's in front, e.g. 'Birth date accuracy indicator', unless it already names it. */
+  String ownedLabel(String owner, Map<String, Object> n, Map<String, Object> x) {
+    String label = str(n.get("label"));
+    owner = sub(" \\([^()]*\\)$", "", owner);
+    if (lower(owner).equals(lower(label))) {
+      String kind = KIND_WORDS.getOrDefault(str(n.get("type")), "detail");
+      List<String> ow = splitWs(lower(owner));
+      return owner + " " + (ow.get(ow.size() - 1).equals(kind) ? "extension" : kind);
+    }
+    List<String> ow = splitWs(lower(owner));
+    List<String> lw = splitWs(lower(label));
+    String own = str(get(x, "short", "")) + " " + str(get(x, "definition", ""));
+    // a German extension names what it holds in full, its owner being implied
+    Set<String> said = new HashSet<>();
+    for (String w : findall("\\w+", own)) {
+      said.add(fold(w, true));
+    }
+    boolean german = GERMAN.matcher(own).find();
+    for (String w : lw) {
+      if (len(w) > 3 && !said.contains(fold(w)) && !said.contains(fold(w, true))) {
+        german = false;
+      }
+    }
+    if (lower(label).contains(lower(owner)) || german) {
+      return label;
+    }
+    int overlap = 0;
+    for (int k = Math.min(ow.size(), lw.size()); k > 0; k--) {
+      if (ow.subList(ow.size() - k, ow.size()).equals(lw.subList(0, k))) {
+        overlap = k;
+        break;
+      }
+    }
+    if (overlap == 0) {
+      for (String w : lw) {
+        if (len(w) > 3 && ow.contains(w)) {
+          return label;
+        }
+      }
+    }
+    List<String> ls = splitWs(label);
+    String rest = String.join(" ", ls.subList(Math.min(overlap, ls.size()), ls.size()));
+    if (rest.isEmpty()) {
+      return label;
+    }
+    return owner + " " + (isLower(head(from(rest, 1), 1)) ? lower(head(rest, 1)) + from(rest, 1) : rest);
   }
 
   List<String> ancestors(String eid, String stop) {
@@ -1013,15 +1056,155 @@ final class Profile {
     return chain;
   }
 
-  Map<String, Object> base(Map<String, Object> e, String typ) {
+  Object label(Map<String, Object> e) {
     String eid = id(e);
     String lastSeg = last(eid, ".");
-    Object shortO = get(e, "short", "");
-    Object label = or(labels.get(eid), e.get("label"));
-    if (!T(label)) {
-      String tsl = typeSliceLabel(lastSeg, e);
-      label = acronyms(T(tsl) ? tsl : humanize(lastSeg.contains(":") ? split(lastSeg, ":").get(1) : lastSeg), shortO);
+    if (T(labels.get(eid)) || T(e.get("label"))) {
+      return or(labels.get(eid), e.get("label"));
     }
+    String typed = typeSliceLabel(lastSeg, e);
+    if (T(typed) || !lastSeg.contains(":")) {
+      return acronyms(T(typed) ? typed : humanize(lastSeg), get(e, "short", ""));
+    }
+    return sliceLabel(e, split(lastSeg, ":").get(1));
+  }
+
+  /** A slice's label from its name, spelled the way its short text, extension or datatype profile title, or fixed code's display spells it. */
+  String sliceLabel(Map<String, Object> e, String name) {
+    List<String> words = splitName(name);
+    String path = str(e.get("path"));
+    if (words.size() > 1 && List.of("extension", "ext").contains(fold(words.get(words.size() - 1))) && (path.endsWith(".extension") || path.endsWith(".modifierExtension"))) {
+      words = words.subList(0, words.size() - 1);
+    }
+    if (words.size() > 1 && fold(words.get(0)).equals("ext")) {
+      words = words.subList(1, words.size());
+    }
+    // a prefix most of the guide's ids share is kept in capitals when short (US, NHS), else dropped (krcore, usdf)
+    for (int k = words.size() - 1; k > 0; k--) {
+      String head = fold(String.join("", words.subList(0, k)));
+      if (b.idPrefixes().contains(head) && !head.equals(fold(str(get(sd, "type", ""))))) {
+        if (len(head) <= 3) {
+          List<String> nw = new ArrayList<>();
+          for (String w : words.subList(0, k)) {
+            nw.add(upper(w));
+          }
+          nw.addAll(words.subList(k, words.size()));
+          words = nw;
+        } else if (words.size() - k > 1) {
+          words = words.subList(k, words.size());
+        }
+        break;
+      }
+    }
+    String shortS = str(get(e, "short", ""));
+    String fallback = acronyms(humanize(String.join(" ", words)), shortS, true);
+    List<Object[]> shown = new ArrayList<>();
+    for (Map<String, Object> c : fixedCodings(e)) {
+      shown.add(new Object[] {c, dispOr(c.get("display"), c.get("system"), c.get("code"))});
+    }
+    for (Object[] cd : shown) {
+      Map<String, Object> c = M(cd[0]);
+      if (T(cd[1]) && fold(str(c.get("code"))).equals(fold(name))) {
+        String d = str(cd[1]);
+        return sentence(eq(c.get("system"), "http://snomed.info/sct") ? sub(" \\([^()]*\\)$", "", d) : d, GERMAN.matcher(d).find());
+      }
+    }
+    String ownName = fold(rpartition(path, ".")[2]);
+    // a word that only abbreviates the element's own name, as Cat in category:VSCat, need not be in a code's display
+    List<List<String>> trimmed = new ArrayList<>();
+    if (words.size() > 1) {
+      List<Object[]> cands = List.of(new Object[] {words.subList(0, words.size() - 1), words.get(words.size() - 1)},
+        new Object[] {words.subList(1, words.size()), words.get(0)});
+      for (Object[] wc : cands) {
+        String fw = fold((String) wc[1]);
+        if (3 <= len(fw) && len(fw) < len(ownName) && ownName.startsWith(fw)) {
+          trimmed.add((List<String>) wc[0]);
+        }
+      }
+    }
+    List<Object[]> texts = new ArrayList<>();
+    texts.add(new Object[] {shortS, words, false});
+    texts.add(new Object[] {str(get(or(extSd(e), new LinkedHashMap<>()), "title", "")), words, false});
+    for (Object[] cd : shown) {
+      if (T(cd[1])) {
+        texts.add(new Object[] {str(cd[1]), words, true});
+        for (List<String> ws : trimmed) {
+          texts.add(new Object[] {str(cd[1]), ws, true});
+        }
+      }
+    }
+    for (boolean[] mode : new boolean[][] {{false, false}, {true, false}, {false, true}}) {
+      boolean abbrev = mode[0];
+      boolean initials = mode[1];
+      for (Object[] tw : texts) {
+        String text = (String) tw[0];
+        List<String> ws = (List<String>) tw[1];
+        boolean display = (Boolean) tw[2];
+        // abbreviations are spelled out only by the element's own texts, an acronym only by a code's display (VS by Vital Signs)
+        Map<String, String> caps = new HashMap<>();
+        for (String w : ws) {
+          if (len(w) > 1 && isUpper(w)) {
+            caps.put(fold(w), w);
+          }
+        }
+        if (abbrev && (display || !caps.isEmpty()) || initials && !display && !ws.isEmpty() && caps.containsKey(fold(ws.get(0)))) {
+          continue;
+        }
+        String found = spelled(ws, text, abbrev, initials);
+        if (T(found)) {
+          String label;
+          if (!found.contains(" ") && !found.contains("-") && search("[a-z][A-Z]|[A-Z]{2}[a-z]", found)) {
+            label = acronyms(humanize(found), text, true);
+          } else {
+            label = sentence(found, GERMAN.matcher(text).find());
+          }
+          label = sub("[^\\W_]+", m -> caps.getOrDefault(fold(m.group()), m.group()), label);
+          if (lower(label).equals(lower(fallback))) {
+            List<String> ls = splitWs(label);
+            List<String> fs = splitWs(fallback);
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < Math.min(ls.size(), fs.size()); i++) {
+              String a = ls.get(i);
+              String bb = fs.get(i);
+              out.add(upperCount(a) > 1 ? a : upperCount(bb) > upperCount(a) ? bb : a);
+            }
+            label = String.join(" ", out);
+          }
+          return label;
+        }
+      }
+    }
+    return fallback;
+  }
+
+  /** Codes a slice fixes, on itself, its codings or its code (a component or section slice). */
+  List<Map<String, Object>> fixedCodings(Map<String, Object> e) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (String eid : List.of(id(e), id(e) + ".code")) {
+      Object fv = fixedValue(byId.get(eid));
+      if (fv instanceof Map) {
+        for (Object c : has(fv, "code") ? listOf(fv) : list(fv, "coding")) {
+          if (c instanceof Map && get(c, "code") instanceof String) {
+            out.add(M(c));
+          }
+        }
+      }
+      out.addAll(childFixed(eid, false));
+    }
+    List<Map<String, Object>> res = new ArrayList<>();
+    Set<K> seen = new HashSet<>();
+    for (Map<String, Object> c : out) {
+      if (seen.add(new K(c.get("system"), c.get("code")))) {
+        res.add(c);
+      }
+    }
+    return res;
+  }
+
+  Map<String, Object> base(Map<String, Object> e, String typ) {
+    String eid = id(e);
+    Object shortO = get(e, "short", "");
+    Object label = label(e);
     Object desc = descs.get(eid);
     if (!T(desc)) {
       desc = description(e, label);

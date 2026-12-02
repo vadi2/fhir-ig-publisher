@@ -182,26 +182,293 @@ final class Fhir {
     return line;
   }
 
+  static final Map<String, String> ACRONYMS = map("id", "ID", "url", "URL", "uri", "URI", "uuid", "UUID", "oid", "OID", "fhir", "FHIR",
+    "html", "HTML", "xhtml", "XHTML");
+  static final String LATIN = "0-9A-Za-zÀ-ɏ";
+  static final Pattern GERMAN = re("[\u00e4\u00f6\u00fc\u00df\u00c4\u00d6\u00dc]|\\b(?:der|das|dem|und|oder|f\u00fcr|eines?|einer|nicht|wird|zur|zum|bei|mit|von|ist|im|auf|aller?)\\b"
+    + "|\\w{3,}(?:ung|ungen|keit|heit|schaft)\\b");
+  // words a slice name leaves out of the phrase it stands for, as in lieuDepart for 'Lieu de départ'
+  static final Set<String> LINKS = Set.of("d", "l", "de", "du", "des", "la", "le", "da", "do", "dos", "das", "di", "del", "van", "der", "den",
+    "von", "zu", "zur", "zum");
+
+  /** Words of an id such as VSCat, memberID, e-mail or ergaenzende_Angaben, in their original case. */
+  static List<String> splitName(String name) {
+    name = sub("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z]{2})(?=[A-Z][a-z]{2})|(?<=[A-Za-z][a-z]{3})(?=[0-9]+(?:$|[^0-9A-Z]))|(?<=[0-9])(?=[a-z]{3})", " ",
+      name.replace("[x]", ""));
+    name = sub("\\b([A-Z]{2,})(?=[a-z]{4,}\\b)", m -> m.group(1) + " ", name);
+    // a hyphen next to a single letter joins (E-mail, INS-C), any other one separates
+    return splitWs(sub("(?<=[^\\W_]{2})-(?=[^\\W_]{2})|(?<=[^\\W_])-(?=[0-9])|(?<=[0-9])-(?=[^\\W_])|_", " ", name));
+  }
+
   static String humanize(String name) {
-    name = name.replace("[x]", "");
-    List<String> words = splitWs(sub("(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("-", " "));
-    String text = !words.isEmpty() ? capitalize(String.join(" ", words)) : name;
-    if (!words.isEmpty()) {
-      List<String> ts = split(text, " ");
-      List<String> out = new ArrayList<>();
-      for (int i = 0; i < Math.min(words.size(), ts.size()); i++) {
-        String w = words.get(i);
-        out.add(len(w) > 1 && isUpper(w) && isAlpha(w) ? w : ts.get(i));
-      }
-      text = String.join(" ", out);
+    List<String> words = splitName(name);
+    if (words.isEmpty()) {
+      return name;
     }
-    List<String> ws = split(text, " ");
     List<String> out = new ArrayList<>();
-    for (int i = 0; i < ws.size(); i++) {
-      String w = ws.get(i);
-      out.add((len(w) > 2 && isAlpha(w) && !search("[aeiouyAEIOUY]", w)) || (w.equals("id") && i != 0) ? upper(w) : w);
+    for (int i = 0; i < words.size(); i++) {
+      String w = words.get(i);
+      if (len(w) > 1 && isUpper(w) || upperCount(w) > 1) {
+        // kept as written
+      } else if (ACRONYMS.containsKey(lower(w))) {
+        w = ACRONYMS.get(lower(w));
+      } else if (fullmatch("[A-Za-z]{1,3}[0-9]+", w) || len(w) > 2 && isAlpha(w) && !search("[aeiouyAEIOUY]", w)) {
+        w = upper(w);
+      } else {
+        w = i == 0 ? capitalize(w) : lower(w);
+      }
+      out.add(w);
     }
     return String.join(" ", out);
+  }
+
+  static long upperCount(String w) {
+    return w.codePoints().filter(Character::isUpperCase).count();
+  }
+
+  /** A word's letters and digits in lower case without accents, to match ids to text (ae for ä with umlauts). */
+  static String fold(String w, boolean umlauts) {
+    w = lower(w).replace("\u00df", "ss");
+    if (umlauts) {
+      w = w.replace("\u00e4", "ae").replace("\u00f6", "oe").replace("\u00fc", "ue");
+    }
+    return sub("[^0-9a-z]", "", java.text.Normalizer.normalize(w, java.text.Normalizer.Form.NFKD));
+  }
+
+  static String fold(String w) {
+    return fold(w, false);
+  }
+
+  static boolean acronymPart(String w) {
+    for (String p : split(w, "-")) {
+      if (fullmatch("[A-Z][A-Z0-9]*", p)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static String acronyms(String label, Object text) {
+    return acronyms(label, text, false);
+  }
+
+  /** Take the casing of acronyms such as ABO or ICD-10 from the element's short text; with spelling, also its accents and German nouns. */
+  static String acronyms(String label, Object text, boolean spelling) {
+    String tx = T(text) ? str(text) : "";
+    Map<String, String> found = new HashMap<>();
+    for (String t : findall("[" + LATIN + "]+(?:-[" + LATIN + "]+)*", tx)) {
+      List<String> ws = new ArrayList<>();
+      if (t.contains("-")) {
+        if (acronymPart(t)) {
+          ws.add(t);
+        }
+        ws.addAll(split(t, "-"));
+      } else {
+        ws.add(t);
+      }
+      for (String w : ws) {
+        for (String k : List.of(fold(w), fold(w, true))) {
+          if (!found.containsKey(k) || upperCount(found.get(k)) < 2 && upperCount(w) > upperCount(found.get(k))) {
+            found.put(k, w);
+          }
+        }
+      }
+    }
+    List<String> words = splitWs(label);
+    List<String> out = new ArrayList<>();
+    // German capitals only for a label all in the text's words, not an English one in a German guide
+    boolean german = GERMAN.matcher(tx).find();
+    for (String w : words.subList(Math.min(1, words.size()), words.size())) {
+      if (isAlpha(w) && !found.containsKey(fold(w))) {
+        german = false;
+      }
+    }
+    while (!words.isEmpty()) {
+      int n = 1;
+      for (int c : new int[] {3, 2}) {
+        if (words.size() >= c && words.subList(0, c).stream().allMatch(Py::isAlnum) && found.getOrDefault(fold(String.join("", words.subList(0, c))), "").contains("-")) {
+          n = c;
+          break;
+        }
+      }
+      Matcher m = re("(\\W*)(.*?)(\\W*)").matcher(String.join(" ", words.subList(0, n)));
+      m.matches();
+      String lead = m.group(1);
+      String seg = m.group(2);
+      String tail = m.group(3);
+      String t = found.get(fold(seg));
+      if (!T(t) || len(seg) > 1 && isUpper(seg) && upperCount(t) < 2 || n == 1 && t.contains("-") && !acronymPart(t) || upperCount(t) < 2 && !spelling) {
+        t = seg;
+      } else if (upperCount(t) < 2) {
+        t = german && isUpper(head(t, 1)) ? t : lower(t);
+        t = out.isEmpty() || isUpper(head(seg, 1)) ? cap1(t) : t;
+      }
+      out.add(lead + t + tail);
+      words = words.subList(n, words.size());
+    }
+    return String.join(" ", out);
+  }
+
+  /**
+   * The part of a text that spells out an id's words, e.g. 'Member ID' for memberid or 'Lieu de départ' for lieuDepart. It can also take
+   * abbreviations (prac lic for practitioner license) or initials (VS for Vital Signs).
+   */
+  static String spelled(List<String> words, String text, boolean abbrev, boolean initials) {
+    String tx = text == null ? "" : text;
+    List<int[]> spans = new ArrayList<>();
+    Matcher m = re("[" + LATIN + "]+").matcher(tx);
+    while (m.find()) {
+      List<Integer> cuts = new ArrayList<>();
+      cuts.add(0);
+      Matcher x = re("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])").matcher(m.group());
+      while (x.find()) {
+        cuts.add(x.start());
+      }
+      cuts.add(m.group().length());
+      for (int i = 0; i + 1 < cuts.size(); i++) {
+        spans.add(new int[] {m.start() + cuts.get(i), m.start() + cuts.get(i + 1)});
+      }
+    }
+    List<String> keys = new ArrayList<>();
+    for (String w : words) {
+      keys.add(fold(w));
+    }
+    for (boolean umlauts : new boolean[] {false, true}) {
+      List<Object[]> pieces = new ArrayList<>();
+      for (int[] sp : spans) {
+        pieces.add(new Object[] {sp[0], sp[1], fold(tx.substring(sp[0], sp[1]), umlauts)});
+      }
+      String found = new SpelledIn(pieces, keys, tx, abbrev, initials).find();
+      if (T(found)) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  private static final class SpelledIn {
+    final List<Object[]> pieces;
+    final List<String> keys;
+    final String text;
+    final boolean abbrev;
+    final boolean initials;
+    final String full;
+    final List<Integer> ends;
+
+    SpelledIn(List<Object[]> pieces, List<String> keys, String text, boolean abbrev, boolean initials) {
+      this.pieces = pieces;
+      this.keys = keys;
+      this.text = text;
+      this.abbrev = abbrev;
+      this.initials = initials;
+      this.full = String.join("", keys);
+      Set<Integer> es = new java.util.TreeSet<>();
+      int sum = 0;
+      es.add(0);
+      for (String k : keys) {
+        sum += k.length();
+        es.add(sum);
+      }
+      this.ends = new ArrayList<>(es);
+    }
+
+    String key(int j) {
+      return (String) pieces.get(j)[2];
+    }
+
+    Integer go(int j, int i, int skips) {
+      if (i == full.length()) {
+        return j;
+      }
+      if (j == pieces.size()) {
+        return null;
+      }
+      String k = key(j);
+      // a word of the text may split a word of the id (memberid, Member ID) but not join two (carePlan, Careplan)
+      if (!k.isEmpty() && full.startsWith(k, i) && ends.stream().noneMatch(b -> i < b && b < i + k.length())) {
+        Integer found = go(j + 1, i + k.length(), skips);
+        if (found != null && found != 0) {
+          return found;
+        }
+      }
+      int e = i;
+      if (ends.contains(i)) {
+        for (int x : ends) {
+          if (x > i) {
+            e = x;
+            break;
+          }
+        }
+      }
+      if (abbrev && 2 <= e - i && e - i <= 4 && !ACRONYMS.containsKey(full.substring(i, e)) && k.length() >= e - i + 3 && k.startsWith(full.substring(i, e))) {
+        Integer found = go(j + 1, e, skips);
+        if (found != null && found != 0) {
+          return found;
+        }
+      }
+      if (initials && keys.size() == 1 && 2 <= e - i && e - i <= 5 && j + e - i <= pieces.size()) {
+        boolean all = true;
+        for (int t = 0; t < e - i; t++) {
+          String pk = key(j + t);
+          if (!head(pk, 1).equals(full.substring(i + t, i + t + 1)) || !isAlpha(pk)) {
+            all = false;
+            break;
+          }
+        }
+        if (all) {
+          Integer found = go(j + e - i, e, skips);
+          if (found != null && found != 0) {
+            return found;
+          }
+        }
+      }
+      if (i != 0 && skips < 2 && LINKS.contains(text.substring((int) pieces.get(j)[0], (int) pieces.get(j)[1]))) {
+        return go(j + 1, i, skips + 1);
+      }
+      return null;
+    }
+
+    String find() {
+      for (int j = 0; j < pieces.size(); j++) {
+        Integer end = !full.isEmpty() ? go(j, 0, 0) : null;
+        if (end != null && end != 0) {
+          String s = text.substring((int) pieces.get(j)[0], (int) pieces.get(end - 1)[1]);
+          if (fullmatch("(?:[" + LATIN + " -]|'(?=s\\b)|(?<=\\b[dl])')+", s)) {
+            return s;
+          }
+        }
+      }
+      return null;
+    }
+  }
+
+  /** A phrase from a short text or title as a label: in sentence case unless German, with ids in it (valueBoolean, face-to-face) split. */
+  static String sentence(String text, boolean german) {
+    List<String> words = new ArrayList<>();
+    for (String t : split(text, " ")) {
+      List<String> parts = t.contains("-") && !acronymPart(t) && !search("[0-9]", t) ? split(t, "-") : List.of(t);
+      for (String w : parts) {
+        if (fullmatch("[a-z]{3,}(?:[A-Z][a-z]+)+|[A-Z][a-z]{5,}(?:[A-Z][a-z]+)+", w) || List.of("datetime", "codeableconcept").contains(fold(w))) {
+          words.addAll(splitName(w));
+        } else {
+          words.add(w);
+        }
+      }
+    }
+    if (!german) {
+      for (int i = 1; i < words.size(); i++) {
+        if (fullmatch("[A-Z][a-z]+", words.get(i))) {
+          words.set(i, lower(words.get(i)));
+        }
+      }
+    }
+    List<String> out = new ArrayList<>();
+    for (String w : words) {
+      if (!w.isEmpty()) {
+        out.add(ACRONYMS.getOrDefault(lower(w), w));
+      }
+    }
+    return cap1(String.join(" ", out));
   }
 
   static String typeSliceLabel(String last, Map<String, Object> e) {
@@ -220,24 +487,6 @@ final class Fhir {
       }
     }
     return null;
-  }
-
-  private static String acronymKey(String w) {
-    return sub("[^0-9a-z]", "", lower(w));
-  }
-
-  static String acronyms(String label, Object text) {
-    Map<String, String> found = new HashMap<>();
-    for (String w : findall("[\\w-]+", T(text) ? str(text) : "")) {
-      if (w.codePoints().filter(Character::isUpperCase).count() >= 2) {
-        found.put(acronymKey(w), w);
-      }
-    }
-    List<String> out = new ArrayList<>();
-    for (String w : splitWs(label)) {
-      out.add(found.getOrDefault(acronymKey(w), w));
-    }
-    return String.join(" ", out);
   }
 
   static String parentId(String eid) {

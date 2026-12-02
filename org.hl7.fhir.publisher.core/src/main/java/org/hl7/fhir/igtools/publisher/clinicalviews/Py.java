@@ -757,6 +757,14 @@ final class Py {
     return s.codePoints().allMatch(Character::isLetter);
   }
 
+  static boolean isAlnum(String s) {
+    if (s.isEmpty()) {
+      return false;
+    }
+    return s.codePoints().allMatch(cp -> Character.isLetter(cp) || Character.getType(cp) == Character.DECIMAL_DIGIT_NUMBER
+      || Character.getType(cp) == Character.LETTER_NUMBER || Character.getType(cp) == Character.OTHER_NUMBER);
+  }
+
   static boolean isDigit(String s) {
     if (s.isEmpty()) {
       return false;

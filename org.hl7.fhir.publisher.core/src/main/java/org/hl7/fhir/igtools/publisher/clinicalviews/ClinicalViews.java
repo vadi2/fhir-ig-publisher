@@ -210,7 +210,7 @@ public class ClinicalViews {
         caps.appendCodePoint(cp);
       }
     });
-    String title = b.shortTitle(str(or(sd.get("title"), sd.get("name"))));
+    String title = b.sdTitle(sd);
     String icon = len(caps.toString()) > 1 ? Py.head(caps.toString(), 2) : Py.head(typ, 2);
     return dict("id", sd.get("id"), "title", title, "sub", typ, "kind", "profile", "icon", icon, "profile", sd.get("id"), "concept", title);
   }
@@ -522,7 +522,7 @@ public class ClinicalViews {
     if (eq(view.get("kind"), "use-case")) {
       List<Object> uses = new ArrayList<>();
       for (Map.Entry<String, Profile> en : profiles.entrySet()) {
-        uses.add(listOf(b.shortTitle(str(get(en.getValue().sd, "title", en.getKey()))), "StructureDefinition-" + en.getKey() + ".html"));
+        uses.add(listOf(b.sdTitle(en.getValue().sd), "StructureDefinition-" + en.getKey() + ".html"));
       }
       model.put("uses", uses);
       List<String> refs = new ArrayList<>();
@@ -571,7 +571,7 @@ public class ClinicalViews {
       }
     }
     for (Profile p : order) {
-      String head = p == main ? "" : b.shortTitle(str(or(p.sd.get("title"), p.pid))) + ": ";
+      String head = p == main ? "" : b.sdTitle(p.sd) + ": ";
       for (String[] rule : p.rules()) {
         String eid = rule[0];
         String text = rule[1];

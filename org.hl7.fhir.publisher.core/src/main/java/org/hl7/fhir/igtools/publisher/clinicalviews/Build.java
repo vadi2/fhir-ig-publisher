@@ -78,6 +78,7 @@ final class Build {
   private Map<Object, String> canon;
   private Map<Object, Path> localCs;
   private Map<K, Object> vsConcepts;
+  private Set<String> idPrefixes;
   private Map<String, List<Map<String, Object>>> supplements;
   private Map<String, Object> addressVs;
   private Set<K> coreKeys;
@@ -419,7 +420,7 @@ final class Build {
   String titleFor(String url) {
     Map<String, Object> sd = sdByUrl(url);
     if (T(sd)) {
-      return shortTitle(str(or(sd.get("title"), sd.get("name"))));
+      return sdTitle(sd);
     }
     List<String> segs = split(rstrip(split(url, "|").get(0), "/"), "/");
     return segs.get(segs.size() - 1);
@@ -427,6 +428,37 @@ final class Build {
 
   String shortTitle(String title) {
     return !prefix.isEmpty() && title.startsWith(prefix) ? title.substring(prefix.length()) : title;
+  }
+
+  /** Leading words most of the guide's profile ids share, such as krcore or usdf, folded. */
+  Set<String> idPrefixes() {
+    if (idPrefixes == null) {
+      Map<String, Integer> count = new LinkedHashMap<>();
+      for (Object i : sds.keySet()) {
+        List<String> words = splitName(str(i));
+        for (int k : new int[] {1, 2}) {
+          if (words.size() > k) {
+            count.merge(fold(String.join("", words.subList(0, k))), 1, Integer::sum);
+          }
+        }
+      }
+      idPrefixes = new HashSet<>();
+      for (Map.Entry<String, Integer> en : count.entrySet()) {
+        if (!en.getKey().isEmpty() && en.getValue() >= Math.max(2, 0.4 * sds.size())) {
+          idPrefixes.add(en.getKey());
+        }
+      }
+    }
+    return idPrefixes;
+  }
+
+  String sdTitle(Map<String, Object> sd) {
+    String title = shortTitle(str(or(sd.get("title"), sd.get("name"))));
+    // a profile with only a name, such as PhdDeviceAlert
+    if (eq(sd.get("derivation"), "constraint") && fullmatch("[A-Za-z0-9]+", title) && search("[a-z][A-Z]", title)) {
+      return String.join(" ", splitName(title));
+    }
+    return title;
   }
 
   /** Texts that say nothing about an element: base extension texts and a datatype's own description. */
