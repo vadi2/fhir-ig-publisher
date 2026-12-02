@@ -272,7 +272,7 @@ final class Profile {
     List<String> out = new ArrayList<>();
     for (Map<String, Object> t : maps(e, "type")) {
       String code = (String) t.get("code");
-      if (!out.contains(code) && !barred.contains(code)) {
+      if (code != null && !out.contains(code) && !barred.contains(code)) {
         out.add(code);
       }
     }

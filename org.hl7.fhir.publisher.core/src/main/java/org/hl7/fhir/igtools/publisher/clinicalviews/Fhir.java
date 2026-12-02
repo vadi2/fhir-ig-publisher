@@ -257,6 +257,20 @@ final class Fhir {
     List<Map<String, Object>> all = new ArrayList<>(elements(sd, "snapshot"));
     all.addAll(elements(sd, "differential"));
     for (Map<String, Object> e : all) {
+      if (maps(e, "type").stream().anyMatch(t -> !t.containsKey("code"))) {
+        // a primitive's value element can have a type with only an extended _code (STU3)
+        List<Object> typed = new ArrayList<>();
+        for (Map<String, Object> t : maps(e, "type")) {
+          if (t.containsKey("code")) {
+            typed.add(t);
+          }
+        }
+        if (typed.isEmpty()) {
+          e.remove("type");
+        } else {
+          e.put("type", typed);
+        }
+      }
       for (Map<String, Object> t : maps(e, "type")) {
         for (String k : List.of("profile", "targetProfile")) {
           if (t.get(k) instanceof String) {
