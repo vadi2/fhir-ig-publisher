@@ -1154,21 +1154,36 @@ final class Profile {
     if (T(partB) && T(get(partB, "valueSet")) && strictness(partB) <= strictness(binding)) {
       binding = M(partB);
     }
-    List<Object> codingSlices = new ArrayList<>();
+    // a binding on CodeableConcept.coding binds every coding, so the concept as a whole
+    Map<String, Object> codingB = or(M(get(byIdOr(eid + ".coding"), "binding")), M(get(byIdOr(eid + ".coding.code"), "binding")), new LinkedHashMap<>());
+    if (T(codingB.get("valueSet")) && (!T(binding.get("valueSet")) || strictness(codingB) <= strictness(binding))) {
+      binding = codingB;
+    }
+    List<Map<String, Object>> cslices = new ArrayList<>();
     for (Map<String, Object> c : kidsOf(eid + ".coding")) {
       if (isSlice(id(c)) && !eq(c.get("max"), "0")) {
-        Object x = or(c.get("binding"), get(byIdOr(id(c) + ".code"), "binding"));
-        if (T(x)) {
-          codingSlices.add(x);
-        }
+        cslices.add(c);
       }
     }
-    if (codingSlices.isEmpty()) {
-      codingSlices.add(get(byIdOr(eid + ".coding.code"), "binding"));
-    }
-    Object cs0 = codingSlices.get(0);
-    if (T(cs0) && (!T(binding.get("valueSet")) || strictness(cs0) <= strictness(binding))) {
-      binding = M(cs0);
+    List<Map<String, Object>> sorted = new ArrayList<>(cslices);
+    sorted.sort((x, y) -> Boolean.compare(num(x, "min", 0) < 1, num(y, "min", 0) < 1));
+    // an optional coding slice's binding binds that coding only; a mandatory one's, or any next to an example binding, the concept
+    Object sliceOn = null;
+    List<Object[]> sliceParts = new ArrayList<>();
+    boolean replaced = false;
+    for (Map<String, Object> c : sorted) {
+      Map<String, Object> cb = M(or(c.get("binding"), get(byIdOr(id(c) + ".code"), "binding")));
+      if (!T(cb) || !T(cb.get("valueSet"))) {
+        continue;
+      }
+      boolean mandatory = min1(c);
+      if (!replaced && (eq(get(binding, "strength", "example"), "example") || mandatory && strictness(cb) <= strictness(binding))) {
+        binding = cb;
+        sliceOn = mandatory ? null : rpartition(id(c), ":")[2];
+        replaced = true;
+      } else if (!split(str(cb.get("valueSet")), "|").get(0).equals(split(str(get(binding, "valueSet", "")), "|").get(0))) {
+        sliceParts.add(new Object[] {cb, rpartition(id(c), ":")[2]});
+      }
     }
     List<Object> targets = new ArrayList<>();
     for (Map<String, Object> t : maps(e, "type")) {
@@ -1184,6 +1199,12 @@ final class Profile {
       binding = T(binding.get("valueSet")) ? binding : (Map<String, Object>) info[1];
       targets = (List<Object>) info[2];
       vid = byId.containsKey(eid + ".value[x]") ? eid + ".value[x]" : eid;
+      sliceParts = new ArrayList<>();
+      sliceOn = null;
+    }
+    if (types.equals(List.of("Reference"))) {
+      // a choice's binding is inherited by its Reference type slice, which it cannot bind
+      binding = new LinkedHashMap<>();
     }
     boolean heldResource = resourceTypes(types);
     if (heldResource) {
@@ -1216,10 +1237,11 @@ final class Profile {
     if (T(binding.get("forType")) && T(code) && !code.equals(binding.get("forType"))) {
       binding = new LinkedHashMap<>();
     }
-    if (types.contains("Quantity") && T(binding.get("valueSet"))
+    if ((types.contains("Quantity") || str(get(e, "path", "")).endsWith("[x]")) && T(binding.get("valueSet"))
       && new HashSet<>(b.vsSystems(split(str(binding.get("valueSet")), "|").get(0))).equals(Set.of("http://unitsofmeasure.org"))) {
-      code = T(code) ? code : "Quantity";
-      if (!code.equals("Quantity")) {
+      // a units value set binds the Quantity choice only, not the other types or their type slices
+      code = T(code) ? code : types.contains("Quantity") ? "Quantity" : null;
+      if (!"quantity".equals(TYPE_MAP.get(code)) || "Money".equals(code)) {
         binding = new LinkedHashMap<>();
       }
     }
@@ -1240,6 +1262,24 @@ final class Profile {
           binding = M(x.get("binding"));
           break;
         }
+      }
+    }
+    if (!T(code)) {
+      // the one type the profile marks Must Support is the one to show
+      List<String> ms = new ArrayList<>();
+      for (Map<String, Object> t : maps(e, "type")) {
+        if (types.contains(t.get("code"))) {
+          for (Object x : list(t, "extension")) {
+            if (eq(get(x, "url"), "http://hl7.org/fhir/StructureDefinition/elementdefinition-type-must-support") && T(get(x, "valueBoolean"))) {
+              ms.add(str(t.get("code")));
+              break;
+            }
+          }
+        }
+      }
+      code = ms.size() == 1 ? ms.get(0) : null;
+      if (T(code) && !"coded".equals(TYPE_MAP.get(code))) {
+        binding = new LinkedHashMap<>();
       }
     }
     if (!T(code)) {
@@ -1278,11 +1318,21 @@ final class Profile {
       }
     }
     List<String> sliceSystems = new ArrayList<>();
-    if (!T(binding.get("valueSet")) && Py.head(types, 1).equals(List.of("CodeableConcept"))) {
-      for (Map<String, Object> c : kidsOf(vid + ".coding")) {
+    if (Py.head(types, 1).equals(List.of("CodeableConcept"))) {
+      List<Map<String, Object>> cs = cslices;
+      if (!vid.equals(eid)) {
+        cs = new ArrayList<>();
+        for (Map<String, Object> c : kidsOf(vid + ".coding")) {
+          if (isSlice(id(c)) && !eq(c.get("max"), "0")) {
+            cs.add(c);
+          }
+        }
+      }
+      for (Map<String, Object> c : cs) {
         Object cf = fixedValue(c);
         Object sy = cf instanceof Map ? get(cf, "system") : fixedValue(byId.get(id(c) + ".system"));
-        if (isSlice(id(c)) && !eq(c.get("max"), "0") && sy instanceof String && !sliceSystems.contains(sy)) {
+        Object bound = get(or(c.get("binding"), get(byIdOr(id(c) + ".code"), "binding"), new LinkedHashMap<>()), "valueSet");
+        if (sy instanceof String && !sliceSystems.contains(sy) && !T(bound)) {
           sliceSystems.add((String) sy);
         }
       }
@@ -1311,6 +1361,24 @@ final class Profile {
           loose = v;
           break;
         }
+      }
+    }
+    Object own = fixedValue(e);
+    // a code system pinned without a code: on the part itself, or as a pattern with only a system
+    Object bare = pinned;
+    if (!T(bare) && own instanceof Map && List.of(List.of("CodeableConcept"), List.of("Coding")).contains(Py.head(types, 1))) {
+      for (Object c : asListOf(get(own, "coding", listOf(own)))) {
+        if (c instanceof Map && get(c, "system") instanceof String && !has(c, "code")) {
+          bare = get(c, "system");
+          break;
+        }
+      }
+    }
+    if (T(bare) && T(binding.get("valueSet")) && in(binding.get("strength"), List.of("preferred", "example"))) {
+      List<Object> vsSystems = b.vsSystems(split(str(binding.get("valueSet")), "|").get(0));
+      if (!vsSystems.isEmpty() && !vsSystems.contains(bare)) {
+        // a suggested value set of another code system than the one the profile pins says nothing
+        binding = new LinkedHashMap<>();
       }
     }
     if (typ.equals("text") || typ.equals("coded")) {
@@ -1348,12 +1416,18 @@ final class Profile {
     } else if (typ.equals("link") || !targets.isEmpty()) {
       n.put("target", "Any resource");
     }
-    Object on = null;
+    Object on = T(binding.get("valueSet")) ? sliceOn : null;
     List<Object[]> extraParts = new ArrayList<>();
     if (!T(binding.get("valueSet")) && !conditional && T(onPart)) {
       binding = M(onPart.get(0)[0]);
       on = onPart.get(0)[1];
-      extraParts = onPart.subList(1, onPart.size());
+      extraParts = new ArrayList<>(onPart.subList(1, onPart.size()));
+    }
+    if (T(binding.get("valueSet"))) {
+      extraParts.addAll(sliceParts);
+    }
+    if (T(bare) && !n.containsKey("system")) {
+      n.put("system", bare);
     }
     Map<String, Object> held = eid.contains(".coding:")
       ? (Map<String, Object>) or(get(or(byId.get(rpartition(eid, ".coding:")[0]), new LinkedHashMap<>()), "binding"), new LinkedHashMap<>())
@@ -1368,6 +1442,14 @@ final class Profile {
       List<Object> vals = new ArrayList<>();
       for (String sy : sliceSystems) {
         vals.add("Any code from " + str(b.systemTitle(sy)));
+      }
+      n.put("values", vals);
+    } else if (typ.equals("coded") && T(binding.get("valueSet"))) {
+      // codings of other systems the profile pins beside the value set
+      List<Object> vsSystems = b.vsSystems(split(str(binding.get("valueSet")), "|").get(0));
+      List<Object> vals = new ArrayList<>(list(n, "values"));
+      if (T(bare) && !vsSystems.isEmpty() && !vsSystems.contains(bare)) {
+        vals.add("Any code from " + str(b.systemTitle(bare)));
       }
       n.put("values", vals);
     }
@@ -1562,6 +1644,11 @@ final class Profile {
         n.remove("exs");
       } else {
         ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add(0, "Fixed: " + shown);
+      }
+      Object vsn = n.get("vs");
+      if (in(get(or(vsn, new LinkedHashMap<>()), "strength"), List.of("preferred", "example")) && !T(get(vsn, "also"))) {
+        // a suggested value set says nothing once the code is fixed
+        n.remove("vs");
       }
     }
     List<Map<String, Object>> src = new ArrayList<>();
@@ -2035,6 +2122,7 @@ final class Profile {
       String name = rpartition(str(c.get("path")), ".")[2];
       List<Map<String, Object>> xs = new ArrayList<>();
       xs.add(c);
+      xs.add(or(byId.get(id(c) + ".coding"), new LinkedHashMap<>()));
       for (Map<String, Object> k : kidsOf(id(c))) {
         if (isSlice(id(k)) && num(k, "min", 0) >= 1) {
           xs.add(k);

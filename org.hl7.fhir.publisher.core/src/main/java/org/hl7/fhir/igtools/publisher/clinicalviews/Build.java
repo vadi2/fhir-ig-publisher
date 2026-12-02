@@ -77,6 +77,7 @@ final class Build {
 
   private Map<Object, String> canon;
   private Map<Object, Path> localCs;
+  private Map<K, Object> vsConcepts;
   private Map<String, List<Map<String, Object>>> supplements;
   private Map<String, Object> addressVs;
   private Set<K> coreKeys;
@@ -1084,7 +1085,36 @@ final class Build {
     if (knownRank.getOrDefault(key, 3) <= 1 && !hasLang(system, code)) {
       return known.get(key);
     }
-    return or(csCache.get(system).get(code), known.get(key), seen.get(key));
+    Object hit = or(csCache.get(system).get(code), known.get(key), seen.get(key));
+    return T(hit) ? hit : vsDisplay(system, code);
+  }
+
+  /** Display a value set of the guide or its dependencies gives a code it lists, for code systems no package holds. */
+  Object vsDisplay(Object system, Object code) {
+    if (vsConcepts == null) {
+      vsConcepts = new HashMap<>();
+      packages();
+      List<Path> files = new ArrayList<>(glob(out, "ValueSet-*.json"));
+      for (Path pkg : depPkgs) {
+        files.addAll(glob(pkg, "ValueSet-*.json"));
+      }
+      for (Path f : files) {
+        Object vs;
+        try {
+          vs = load(f);
+        } catch (ValueError e) {
+          continue;
+        }
+        for (Object inc : list(get(vs, "compose", new LinkedHashMap<>()), "include")) {
+          for (Object c : list(inc, "concept")) {
+            if (has(c, "code") && T(langDisplay(c, vs))) {
+              vsConcepts.putIfAbsent(new K(get(inc, "system"), get(c, "code")), langDisplay(c, vs));
+            }
+          }
+        }
+      }
+    }
+    return !eq(system, "http://unitsofmeasure.org") ? vsConcepts.get(new K(system, code)) : null;
   }
 
   boolean hasLang(Object system, Object code) {
