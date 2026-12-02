@@ -24,7 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** The expected files are the output of the scripts/clinical-views/generate.py reference implementation on the same fixture. */
+/** The expected files are the output of the generate.py reference implementation (https://github.com/vadi2/fhir-clinical-views) on the same fixture. */
 class ClinicalViewsTest {
 
   @TempDir
