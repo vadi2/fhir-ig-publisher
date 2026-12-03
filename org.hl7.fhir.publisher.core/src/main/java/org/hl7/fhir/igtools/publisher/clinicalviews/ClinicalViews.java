@@ -103,17 +103,40 @@ public class ClinicalViews {
     if (b.sds.isEmpty()) {
       b.warn("No StructureDefinition-*.json in " + folder + ": the clinical views are built from the guide's JSON output");
     }
-    boolean auto = T(get(cfg, "autoProfiles", true));
-    if (auto) {
-      java.util.Set<Object> curated = new java.util.HashSet<>();
-      for (Map<String, Object> v : views) {
-        curated.add(v.get("id"));
-      }
-      for (Map<String, Object> v : views) {
-        if (!eq(v.get("kind"), "use-case")) {
-          curated.add(v.get("profile"));
+    List<Map<String, Object>> keep = new ArrayList<>();
+    for (Map<String, Object> v : views) {
+      LinkedHashSet<Object> pids = new LinkedHashSet<>();
+      pids.add(v.get("profile"));
+      for (Object sec : list(v, "sections")) {
+        if (T(get(sec, "from"))) {
+          pids.add(get(sec, "from"));
         }
       }
+      pids.addAll(list(v, "coverage"));
+      List<String> bare = new ArrayList<>();
+      for (Object pid : pids) {
+        if (b.sds.containsKey(pid) && !b.sds.get(pid).containsKey("snapshot")) {
+          bare.add(named(b, str(pid)));
+        }
+      }
+      if (!bare.isEmpty()) {
+        b.warn("view " + str(v.get("id")) + " is left out: " + String.join(", ", bare) + " has no snapshot (build the guide to make one)");
+      } else {
+        keep.add(v);
+      }
+    }
+    java.util.Set<Object> curated = new java.util.HashSet<>();
+    for (Map<String, Object> v : views) {
+      curated.add(v.get("id"));
+    }
+    for (Map<String, Object> v : views) {
+      if (!eq(v.get("kind"), "use-case")) {
+        curated.add(v.get("profile"));
+      }
+    }
+    views = keep;
+    boolean auto = T(get(cfg, "autoProfiles", true));
+    if (auto) {
       List<Map<String, Object>> sds = new ArrayList<>(b.sds.values());
       sds.sort((x, y) -> {
         int c = str(get(x, "type", "")).compareTo(str(get(y, "type", "")));
@@ -132,7 +155,11 @@ public class ClinicalViews {
       }
       if (!bare.isEmpty()) {
         java.util.Collections.sort(bare);
-        b.warn(bare.size() + " resource profiles have no snapshot and get no view (build the guide to make one): " + String.join(", ", bare));
+        StringBuilder w = new StringBuilder(bare.size() + " resource profiles have no snapshot and get no view (build the guide to make one):");
+        for (String x : bare) {
+          w.append("\n  ").append(named(b, x));
+        }
+        b.warn(w.toString());
       }
     }
     List<Object> models = new ArrayList<>();
@@ -574,45 +601,76 @@ public class ClinicalViews {
     }
     for (Profile p : order) {
       String head = p == main ? "" : b.sdTitle(p.sd) + ": ";
-      for (String[] rule : p.rules()) {
+      List<String[]> found = p.rules();
+      String root = Profile.id(p.els.get(0));
+      // the profile's own rules go on the overview, a field's on its row; a field rule the profile also states is shown once
+      Set<String> wholeRules = new HashSet<>();
+      for (String[] r : found) {
+        if (r[0].equals(root)) {
+          wholeRules.add(r[1]);
+        }
+      }
+      for (String[] rule : found) {
         String eid = rule[0];
         String text = rule[1];
-        for (Map<K, List<Map<String, Object>>> sh : shown.subList(1, shown.size())) {
-          for (Map<String, Object> n : hits(sh, p, eid)) {
-            if (!list(n, "values").contains("Rule: " + text)) {
-              ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add("Rule: " + text);
-            }
-          }
+        if (!eid.equals(root) && wholeRules.contains(text)) {
+          continue;
         }
-        List<Map<String, Object>> hit = hits(shown.get(0), p, eid);
-        String named = eid;
-        while (hit.isEmpty() && named.chars().filter(ch -> ch == '.').count() > 1) {
+        // the field the element is drawn in: Patient.name for Patient.name.family, an extension for its value
+        String field = eid;
+        while (field.chars().filter(ch -> ch == '.').count() > 1 && !search("\\.(modifierE|e)xtension:[^.]*$", field)) {
           List<Object> codes = new ArrayList<>();
-          for (Map<String, Object> t : maps(p.byIdOr(rpartition(named, ".")[0]), "type")) {
+          for (Map<String, Object> t : maps(p.byIdOr(rpartition(field, ".")[0]), "type")) {
             codes.add(t.get("code"));
           }
           if (codes.isEmpty() || codes.equals(List.of("BackboneElement")) || codes.equals(List.of("Element"))) {
             break;
           }
-          named = rpartition(named, ".")[0];
+          field = rpartition(field, ".")[0];
         }
-        String at;
-        if (eid.equals(Profile.id(p.els.get(0)))) {
-          at = "";
+        String name;
+        if (p.byId.containsKey(field)) {
+          name = str(p.label(p.byId.get(field)));
         } else {
-          Object label = !hit.isEmpty() ? hit.get(0).get("label") : p.labels.get(named);
-          if (hit.isEmpty() && !T(label)) {
-            List<String> ls = split(rpartition(named, ".")[2], ":");
-            label = humanize(ls.get(ls.size() - 1));
+          List<String> ls = split(rpartition(field, ".")[2], ":");
+          name = humanize(ls.get(ls.size() - 1));
+        }
+        boolean placed = false;
+        for (Map<K, List<Map<String, Object>>> sh : eid.equals(root) ? List.<Map<K, List<Map<String, Object>>>>of() : shown) {
+          // Key elements leave out technical elements, and their rules with them
+          if (sh == shown.get(0) && p.byId.containsKey(eid) && isTechnical(p.byId.get(eid))) {
+            continue;
           }
-          at = str(label) + ": ";
+          Hits hs = hits(sh, p, eid);
+          if (hs.nodes().isEmpty()) {
+            continue;
+          }
+          // a choice drawn as a group with a part per type shares its path: the rule goes on the group
+          Set<Id> inner = new HashSet<>();
+          for (Map<String, Object> n : hs.nodes()) {
+            for (Object c : list(n, "children")) {
+              if (hs.nodes().contains(c)) {
+                inner.add(new Id(c));
+              }
+            }
+          }
+          String at = hs.at();
+          // shown on a row above its own field, a rule says what it is about
+          String note = "Rule: " + (at.equals(field) || at.startsWith(field + ".") || at.startsWith(field + ":") ? "" : name + ": ") + text;
+          for (Map<String, Object> n : hs.nodes()) {
+            if (inner.contains(new Id(n))) {
+              continue;
+            }
+            placed = true;
+            if (!list(n, "values").contains(note)) {
+              ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add(note);
+            }
+          }
         }
-        if (!rules.contains(head + at + text)) {
-          rules.add(head + at + text);
-        }
-        for (Map<String, Object> n : hit) {
-          if (!list(n, "values").contains("Rule: " + text)) {
-            ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add("Rule: " + text);
+        if (!placed) {
+          String at = eid.equals(root) ? "" : name + ": ";
+          if (!rules.contains(head + at + text)) {
+            rules.add(head + at + text);
           }
         }
       }
@@ -627,20 +685,163 @@ public class ClinicalViews {
     return model;
   }
 
-  /** The nodes a rule on an element is shown at: the element, or else the nearest shown one above it. */
-  private static List<Map<String, Object>> hits(Map<K, List<Map<String, Object>>> shown, Profile p, String eid) {
-    List<Map<String, Object>> hit = new ArrayList<>();
-    String cur = eid;
-    while (hit.isEmpty() && cur.contains(".")) {
-      String last = rpartition(cur, ".")[2];
-      List<Map<String, Object>> h = shown.get(new K(new Id(p), cur));
-      if (!T(h) && last.contains(":")) {
-        h = shown.get(new K(new Id(p), rpartition(cur, ":")[0]));
+  /** JSON text of the data; the core composer writes object keys as they are, so keys holding quotes or control characters are escaped first. */
+  static String compose(org.hl7.fhir.utilities.json.model.JsonElement e, boolean pretty) {
+    return JsonParser.compose(escapedKeys(e), pretty);
+  }
+
+  private static org.hl7.fhir.utilities.json.model.JsonElement escapedKeys(org.hl7.fhir.utilities.json.model.JsonElement e) {
+    if (e instanceof JsonObject o) {
+      JsonObject out = new JsonObject();
+      for (org.hl7.fhir.utilities.json.model.JsonProperty p : o.getProperties()) {
+        out.add(escapeKey(p.getName()), escapedKeys(p.getValue()));
       }
-      hit = T(h) ? h : new ArrayList<>();
+      return out;
+    }
+    if (e instanceof JsonArray a) {
+      JsonArray out = new JsonArray();
+      for (org.hl7.fhir.utilities.json.model.JsonElement x : a.getItems()) {
+        out.add(escapedKeys(x));
+      }
+      return out;
+    }
+    return e;
+  }
+
+  private static String escapeKey(String k) {
+    StringBuilder b = new StringBuilder();
+    for (char c : k.toCharArray()) {
+      switch (c) {
+        case '"' -> b.append("\\\"");
+        case '\\' -> b.append("\\\\");
+        case '\n' -> b.append("\\n");
+        case '\r' -> b.append("\\r");
+        case '\t' -> b.append("\\t");
+        case '\b' -> b.append("\\b");
+        case '\f' -> b.append("\\f");
+        default -> {
+          if (c < 0x20) {
+            b.append(String.format("\\u%04x", (int) c));
+          } else {
+            b.append(c);
+          }
+        }
+      }
+    }
+    return b.toString();
+  }
+
+  /** A profile's title and id, for warnings. */
+  private static String named(Build b, String pid) {
+    Map<String, Object> sd = b.sds.get(pid);
+    Object title = or(sd.get("title"), sd.get("name"));
+    return T(title) && !eq(title, pid) ? str(title) + " (" + pid + ")" : pid;
+  }
+
+  record Hits(List<Map<String, Object>> nodes, String at) {
+  }
+
+  /**
+   * The nodes a rule on an element is shown at, and their element id: the element (or a choice's type slices), or else the nearest
+   * shown one above it.
+   */
+  private static Hits hits(Map<K, List<Map<String, Object>>> shown, Profile p, String eid) {
+    String cur = eid;
+    while (cur.contains(".")) {
+      List<String> ats = new ArrayList<>(List.of(cur));
+      if (rpartition(cur, ".")[2].contains(":")) {
+        ats.add(rpartition(cur, ":")[0]);
+      }
+      for (String at : ats) {
+        List<Map<String, Object>> h = shown.get(new K(new Id(p), at));
+        if (T(h)) {
+          return new Hits(h, at);
+        }
+      }
+      if (cur.endsWith("[x]")) {
+        // a choice shown only as its type slices, e.g. effective[x]:effectiveDateTime
+        List<Map<String, Object>> typed = new ArrayList<>();
+        for (Map.Entry<K, List<Map<String, Object>>> en : shown.entrySet()) {
+          String path = str(en.getKey().b());
+          if (en.getKey().a().equals(new Id(p)) && path.startsWith(cur + ":") && !path.substring(cur.length()).contains(".")) {
+            typed.addAll(en.getValue());
+          }
+        }
+        if (!typed.isEmpty()) {
+          return new Hits(typed, cur);
+        }
+      }
       cur = rpartition(cur, ".")[0];
     }
-    return hit;
+    return new Hits(new ArrayList<>(), null);
+  }
+
+  /**
+   * Drops a description that repeats one shown above it or an earlier sibling's of the same element, as slices and choice types
+   * inherit their element's: the part gets another text of its own, or none. One that repeats another element's beside it gets another text
+   * of its own if it has one, as with Bundle.entry.request.ifNoneMatch and ifModifiedSince, both 'For managing cache currency'.
+   */
+  static void undouble(Map<String, Object> tree, Map<Id, Profile> owner) {
+    undoubleVisit(tree, new HashSet<>(), owner);
+  }
+
+  private static List<Profile.DescText> undoubleTexts(Map<String, Object> n, Map<Id, Profile> owner) {
+    Profile p = owner.get(new Id(n));
+    Map<String, Object> e = p != null ? p.byId.get(n.get("path")) : null;
+    return T(e) ? p.descTexts(e, n.get("label"), new ArrayList<>()) : new ArrayList<>();
+  }
+
+  private static void undoubleVisit(Map<String, Object> n, Set<String> above, Map<Id, Profile> owner) {
+    // only the descriptions this tree shows count as repeated: an element left out of it, such as a choice shown only as its
+    // type slice, does not take its text from the part
+    Set<String> here = new HashSet<>(above);
+    String nk = textKey(n.get("desc"));
+    if (!nk.isEmpty()) {
+      here.add(nk);
+    }
+    // the parent's other texts, not to be picked instead, as a slice inherits its element's short and definition
+    Set<String> inherited = new HashSet<>();
+    for (Profile.DescText t : undoubleTexts(n, owner)) {
+      if (t.own()) {
+        inherited.add(textKey(t.text()));
+      }
+    }
+    Map<String, Set<String>> sibs = new LinkedHashMap<>();
+    for (Map<String, Object> c : maps(n, "children")) {
+      String key = textKey(c.get("desc"));
+      String element = sub(":[^.]+", "", str(or(c.get("path"), "")));
+      List<Profile.DescText> mine = undoubleTexts(c, owner);
+      boolean listedMine = false;
+      for (Profile.DescText t : mine) {
+        listedMine |= eq(t.text(), c.get("desc"));
+      }
+      if (!key.isEmpty() && (mine.isEmpty() || listedMine)) {
+        Set<String> same = new HashSet<>(here);
+        for (Map.Entry<String, Set<String>> en : sibs.entrySet()) {
+          if (en.getValue().contains(element)) {
+            same.add(en.getKey());
+          }
+        }
+        Set<String> seen = new HashSet<>(same);
+        seen.addAll(inherited);
+        seen.addAll(sibs.keySet());
+        if (same.contains(key) || sibs.containsKey(key)) {
+          Object pick = same.contains(key) ? "" : c.get("desc");
+          for (Profile.DescText t : mine) {
+            if (t.own() && !seen.contains(textKey(t.text()))) {
+              pick = t.text();
+              break;
+            }
+          }
+          c.put("desc", pick);
+        }
+      }
+      undoubleVisit(c, here, owner);
+      String ck = textKey(c.get("desc"));
+      if (!ck.isEmpty()) {
+        sibs.computeIfAbsent(ck, z -> new HashSet<>()).add(element);
+      }
+    }
   }
 
   /** --output-dir DIR [--config FILE] [--packages DIR]... [--lang en,sv] -o out.json */

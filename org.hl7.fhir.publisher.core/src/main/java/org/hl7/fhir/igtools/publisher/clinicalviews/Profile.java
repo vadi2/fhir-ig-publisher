@@ -2082,9 +2082,13 @@ final class Profile {
       vals.addAll(list(n, "values"));
       n.put("values", vals);
     }
+    if (n.containsKey("values") && !T(n.get("values"))) {
+      n.remove("values");
+    }
     return n;
   }
 
+  /** Invariants the profile (or a profile it derives from) adds, as (element id, text) pairs. */
   List<String[]> rules() {
     Map<String, Object> core = or(b.sdByUrl("http://hl7.org/fhir/StructureDefinition/" + str(get(sd, "type", ""))), new LinkedHashMap<>());
     Set<Object> own = new HashSet<>();
@@ -2094,7 +2098,7 @@ final class Profile {
       }
     }
     Set<K> restated = b.releaseKeys(str(get(sd, "type", "")));
-    List<String[]> out = new ArrayList<>();
+    List<Object[]> out = new ArrayList<>();
     Set<K> seen = new HashSet<>();
     for (Map<String, Object> x : els) {
       String xid = id(x);
@@ -2108,13 +2112,31 @@ final class Profile {
           }
         }
       }
+      // a type slice of a choice that no longer allows its type, e.g. valueQuantity where value[x] is only integer
+      for (int i = 0; i < parts.size() && !skip; i++) {
+        String seg = parts.get(i);
+        if (seg.contains("[x]:")) {
+          Set<Object> codes = new HashSet<>(typeCodes(byIdOr(String.join(".", parts.subList(0, i + 1)))));
+          List<String> up = new ArrayList<>(parts.subList(0, i));
+          up.add(split(seg, ":").get(0));
+          codes.retainAll(types(byIdOr(String.join(".", up))));
+          skip = codes.isEmpty();
+        }
+      }
       if (skip) {
         continue;
       }
       List<Object> cons = new ArrayList<>(list(x, "constraint"));
+      DatatypeRules dr = datatypeRules(x);
       if (typeCodes(x).equals(List.of("Extension")) && T(get(list(x, "type").get(0), "profile"))) {
-        for (Map<String, Object> y : elements(or(extSd(x), new LinkedHashMap<>()), "snapshot")) {
-          if (!eq(y.get("max"), "0")) {
+        List<Map<String, Object>> xels = elements(or(extSd(x), new LinkedHashMap<>()), "snapshot");
+        if (xels.isEmpty()) {
+          xels = new ArrayList<>(List.of(dict("id", "")));
+        }
+        String x0 = id(xels.get(0));
+        // a part the profile's snapshot also lists carries its own rules
+        for (Map<String, Object> y : xels) {
+          if (!eq(y.get("max"), "0") && (y == xels.get(0) || !byId.containsKey(xid + from(id(y), len(x0))))) {
             cons.addAll(list(y, "constraint"));
           }
         }
@@ -2125,7 +2147,8 @@ final class Profile {
         Object key = get(c, "key");
         String expr = String.join(" ", splitWs(str(or(get(c, "expression"), ""))));
         String bare = sub(":[^.]*", "", xid);
-        boolean drop = own.contains(key) || in(key, List.of("ele-1", "ext-1")) || restated.contains(new K(key, expr, get(c, "severity")));
+        boolean drop = own.contains(key) || in(key, List.of("ele-1", "ext-1")) || restated.contains(new K(key, expr, get(c, "severity")))
+            || dr.urls().contains(src) || dr.keys().contains(key);
         if (!drop && !bare.equals(xid)) {
           for (Object k : list(byIdOr(bare), "constraint")) {
             if (eq(get(k, "key"), key)) {
@@ -2150,11 +2173,118 @@ final class Profile {
         if (drop) {
           continue;
         }
+        // a datatype profile's rule, e.g. a national Address profile's: kept unless it is about a part this field prohibits
+        boolean typerule = list(x, "constraint").contains(c) && (dr.purls().contains(src) || dr.pkeys().contains(key)
+            || in(get(base, "kind"), List.of("complex-type", "primitive-type")) && !eq(base.get("type"), "Extension"));
+        if (typerule && inapplicable(x, c)) {
+          continue;
+        }
         seen.add(new K(xid, key));
-        out.add(new String[] {xid, String.join(" ", splitWs(sub("`([^`]+)`", m -> m.group(1), (String) get(c, "human")))) + (eq(get(c, "severity"), "warning") ? " (recommended)" : "")});
+        String text = String.join(" ", splitWs(sub("`([^`]+)`", m -> m.group(1), (String) get(c, "human")))) + (eq(get(c, "severity"), "warning") ? " (recommended)" : "");
+        K g = typerule && rpartition(xid, ".")[2].contains(":") ? new K(rpartition(xid, ":")[0], key) : null;
+        out.add(new Object[] {xid, text, g});
       }
     }
-    return out;
+    // the same datatype profile rule on several slices of a field is shown once, on the field
+    Map<K, Integer> many = new HashMap<>();
+    for (Object[] o : out) {
+      if (o[2] != null) {
+        many.merge(new K(o[2], o[1]), 1, Integer::sum);
+      }
+    }
+    Set<K> done = new HashSet<>();
+    List<String[]> rules = new ArrayList<>();
+    for (Object[] o : out) {
+      K g = (K) o[2];
+      if (g != null && many.get(new K(g, o[1])) > 1) {
+        if (done.add(new K(g, o[1]))) {
+          rules.add(new String[] {str(g.a()), (String) o[1]});
+        }
+      } else {
+        rules.add(new String[] {(String) o[0], (String) o[1]});
+      }
+    }
+    return rules;
+  }
+
+  /** Whether a datatype profile's rule is about an extension or part the element prohibits, e.g. a house number rule on a post box address. */
+  boolean inapplicable(Map<String, Object> e, Object c) {
+    String expr = str(or(get(c, "expression"), ""));
+    List<Map<String, Object>> under = new ArrayList<>();
+    for (Map<String, Object> x : els) {
+      if (id(x).startsWith(id(e) + ".")) {
+        under.add(x);
+      }
+    }
+    for (String url : findall("'(https?://[^']+)'", expr)) {
+      List<Map<String, Object>> exts = new ArrayList<>();
+      for (Map<String, Object> x : under) {
+        boolean hit = false;
+        for (Object t : list(x, "type")) {
+          for (Object p : list(t, "profile")) {
+            hit |= split(str(p), "|").get(0).equals(url);
+          }
+        }
+        if (hit) {
+          exts.add(x);
+        }
+      }
+      if (!exts.isEmpty() && exts.stream().allMatch(x -> eq(x.get("max"), "0"))) {
+        return true;
+      }
+    }
+    for (Map<String, Object> k : kids.getOrDefault(id(e), List.of())) {
+      String last = rpartition(id(k), ".")[2];
+      if (eq(k.get("max"), "0") && !last.contains(":") && !List.of("id", "extension", "modifierExtension").contains(last)
+          && search("\\b" + java.util.regex.Pattern.quote(last.replace("[x]", "")) + "\\b", expr)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  record DatatypeRules(Set<String> urls, Set<Object> keys, Set<String> purls, Set<Object> pkeys) {
+  }
+
+  /**
+   * The core datatypes and the datatype profiles of an element, each with the keys of the invariants they define on themselves:
+   * (core urls, core keys, profile urls, profile keys). Core rules such as ref-1 on a Reference every use of the type carries.
+   */
+  DatatypeRules datatypeRules(Map<String, Object> e) {
+    Set<String> urls = new HashSet<>();
+    Set<String> purls = new HashSet<>();
+    Set<Object> keys = new HashSet<>();
+    Set<Object> pkeys = new HashSet<>();
+    List<String> todo = new ArrayList<>();
+    for (Object t : list(e, "type")) {
+      if (!eq(get(t, "code"), "Extension")) {
+        todo.add("http://hl7.org/fhir/StructureDefinition/" + str(get(t, "code")));
+        for (Object u : list(t, "profile")) {
+          todo.add(split(str(u), "|").get(0));
+        }
+      }
+    }
+    while (!todo.isEmpty()) {
+      String url = todo.remove(todo.size() - 1);
+      if (urls.contains(url) || purls.contains(url)) {
+        continue;
+      }
+      boolean core = url.startsWith("http://hl7.org/fhir/StructureDefinition/");
+      (core ? urls : purls).add(url);
+      Map<String, Object> sdu = or(b.sdByUrl(url), new LinkedHashMap<>());
+      if (in(sdu.get("kind"), List.of("complex-type", "primitive-type"))) {
+        Object holder = or(sdu.get("snapshot"), sdu.get("differential"), new LinkedHashMap<>());
+        Object el0s = or(get(holder, "element"), listOf(new LinkedHashMap<String, Object>()));
+        for (Object c : list(L(el0s).get(0), "constraint")) {
+          (core ? keys : pkeys).add(get(c, "key"));
+        }
+        if (T(sdu.get("baseDefinition"))) {
+          todo.add(split(str(sdu.get("baseDefinition")), "|").get(0));
+        }
+      }
+    }
+    pkeys.removeAll(keys);
+    return new DatatypeRules(urls, keys, purls, pkeys);
   }
 
   /** Datatype profiles the element's type names, e.g. an Identifier profile; core ones such as SimpleQuantity add nothing. */

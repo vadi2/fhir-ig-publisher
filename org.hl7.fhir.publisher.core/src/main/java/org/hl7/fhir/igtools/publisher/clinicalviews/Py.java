@@ -839,11 +839,12 @@ final class Py {
     return re(p).matcher(s).matches();
   }
 
+  /** re.findall for patterns with at most one group: the group's text where there is one. */
   static List<String> findall(String p, String s) {
     List<String> out = new ArrayList<>();
     Matcher m = re(p).matcher(s);
     while (m.find()) {
-      out.add(m.group());
+      out.add(m.groupCount() == 1 ? m.group(1) : m.group());
     }
     return out;
   }
