@@ -299,6 +299,7 @@ public class ClinicalViews {
           }
         }
       }
+      p.tidyKids((List<Map<String, Object>>) (List<?>) out);
       return out;
     };
     List<Object> sections = T(view.get("sections")) ? new ArrayList<>() : top.apply(main);

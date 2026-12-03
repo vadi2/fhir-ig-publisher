@@ -539,12 +539,156 @@ final class Build {
     if (T(sd)) {
       return sdTitle(sd);
     }
+    // a profile outside the packages: its id in words
     List<String> segs = split(rstrip(split(url, "|").get(0), "/"), "/");
-    return segs.get(segs.size() - 1);
+    return nameWords(segs.get(segs.size() - 1));
   }
 
+  /** A title without the guide's titlePrefix, unless that leaves a single word, as WEST-A Patient would read as Patient. */
   String shortTitle(String title) {
-    return !prefix.isEmpty() && title.startsWith(prefix) ? title.substring(prefix.length()) : title;
+    String rest = !prefix.isEmpty() && title.startsWith(prefix) ? title.substring(prefix.length()) : title;
+    return splitWs(rest).size() > 1 ? rest : title;
+  }
+
+  /** Folded name -> the run-together, mixed-case way the guide writes it, as MedCom, eHealth or DigiDOT. */
+  Map<String, String> brands() {
+    if (brands == null) {
+      List<Object> texts = new ArrayList<>(Arrays.asList(ig.get("title"), ig.get("name"), ig.get("publisher"), ig.get("description")));
+      for (Map<String, Object> sd : sds.values()) {
+        for (String k : List.of("title", "description", "publisher")) {
+          texts.add(sd.get(k));
+        }
+      }
+      List<String> strs = new ArrayList<>();
+      for (Object t : texts) {
+        if (t instanceof String) {
+          strs.add((String) t);
+        }
+      }
+      Map<String, Map<String, Integer>> found = new LinkedHashMap<>();
+      for (String w : findall("\\b[A-Za-z]*[a-z][A-Z][A-Za-z]*\\b", String.join(" ", strs))) {
+        // a name of two parts, one of them short, rather than an id such as MedComCorePatient or QuestionnaireLinkage
+        List<String> parts = splitName(w);
+        if (len(w) > 8 || parts.size() != 2 || Math.min(len(parts.get(0)), len(parts.get(1))) > 3) {
+          continue;
+        }
+        found.computeIfAbsent(fold(w), k -> new LinkedHashMap<>()).merge(w, 1, Integer::sum);
+      }
+      // but not FHIR's own names, as MedicationRequest
+      brands = new HashMap<>();
+      for (Map.Entry<String, Map<String, Integer>> en : found.entrySet()) {
+        if (!typeNames().containsKey(en.getKey())) {
+          brands.put(en.getKey(), mostFrequent(en.getValue()));
+        }
+      }
+    }
+    return brands;
+  }
+
+  /** max(v, key=v.get): the first of the most frequent. */
+  private static String mostFrequent(Map<String, Integer> v) {
+    String best = null;
+    for (Map.Entry<String, Integer> en : v.entrySet()) {
+      if (best == null || en.getValue() > v.get(best)) {
+        best = en.getKey();
+      }
+    }
+    return best;
+  }
+
+  /** An id or code name in words (KT2_Patient as KT2 Patient), keeping names the guide writes run together (MedCom) and acronyms it writes in capitals (PHD). */
+  String nameWords(String name) {
+    List<String> words = splitName(name);
+    Map<String, String> brands = brands();
+    Map<String, String> cases = acronymCase();
+    List<String> out = new ArrayList<>();
+    int i = 0;
+    while (i < words.size()) {
+      Integer jj = null;
+      for (int j = words.size(); j > i; j--) {
+        if (brands.containsKey(fold(String.join("", words.subList(i, j))))) {
+          jj = j;
+          break;
+        }
+      }
+      if (jj != null) {
+        out.add(brands.get(fold(String.join("", words.subList(i, jj)))));
+        i = jj;
+        continue;
+      }
+      String w = words.get(i);
+      if (isAlpha(w) && upperCount(w) <= 1) {
+        // a run-together type name in words (activitydefinition, Careteam)
+        String full = typeNames().get(fold(w));
+        String c = cases.get(fold(w));
+        w = T(c) ? c : full != null && isTitle(w) ? String.join(" ", splitName(full)) : full != null ? lower(humanize(full)) : w;
+      }
+      out.add(w);
+      i++;
+    }
+    String text = String.join(" ", out);
+    return isLower(head(text, 1)) && match("[a-z]+[A-Z]", text) == null ? cap1(text) : text;
+  }
+
+  /** str.istitle() for a word of letters. */
+  private static boolean isTitle(String w) {
+    return !w.isEmpty() && (Character.isUpperCase(w.codePointAt(0)) || Character.isTitleCase(w.codePointAt(0)))
+      && (w.length() == Character.charCount(w.codePointAt(0)) || isLower(w.substring(Character.charCount(w.codePointAt(0))))
+        || w.substring(Character.charCount(w.codePointAt(0))).codePoints().noneMatch(Character::isLetter));
+  }
+
+  /** The base resource and datatype names of two or more words, folded, e.g. careteam -> CareTeam. */
+  Map<String, String> typeNames() {
+    if (typeNames == null) {
+      packages();
+      typeNames = new HashMap<>();
+      Path idx = corePkg != null ? corePkg.resolve(".index.json") : null;
+      for (Object f : idx != null && Files.exists(idx) ? list(load(idx), "files") : List.of()) {
+        if (eq(get(f, "resourceType"), "StructureDefinition") && in(get(f, "kind"), List.of("resource", "complex-type")) && eq(get(f, "id"), get(f, "type"))
+          && splitName(str(get(f, "id"))).size() > 1) {
+          typeNames.put(fold(str(get(f, "id"))), str(get(f, "id")));
+        }
+      }
+    }
+    return typeNames;
+  }
+
+  /** Folded word -> its casing where the guide's profiles write it only as an acronym, e.g. gfe -> GFE or moh -> MoH. */
+  Map<String, String> acronymCase() {
+    if (acronymCase == null) {
+      Map<String, Map<String, Integer>> acr = new LinkedHashMap<>();
+      Map<String, Integer> words = new HashMap<>();
+      for (Map<String, Object> sd : sds.values()) {
+        List<String> texts = new ArrayList<>();
+        for (Object t : List.of(or(sd.get("title"), 0L), or(sd.get("description"), 0L))) {
+          if (t instanceof String) {
+            texts.add((String) t);
+          }
+        }
+        for (Map<String, Object> e : elements(sd, "snapshot")) {
+          for (String k : List.of("short", "definition", "comment")) {
+            if (e.get(k) instanceof String) {
+              texts.add((String) e.get(k));
+            }
+          }
+        }
+        for (String w : findall("[A-Za-z][A-Za-z0-9]*", String.join(" ", texts))) {
+          if (w.length() <= 6 && upperCount(w) > 1 && !isDigit(w.substring(1))) {
+            acr.computeIfAbsent(fold(w), k -> new LinkedHashMap<>()).merge(w, 1, Integer::sum);
+          } else if (isLower(w) || isLower(w.substring(1))) {
+            words.merge(fold(w), 1, Integer::sum);
+          }
+        }
+      }
+      acronymCase = new HashMap<>();
+      for (Map.Entry<String, Map<String, Integer>> en : acr.entrySet()) {
+        int sum = en.getValue().values().stream().mapToInt(Integer::intValue).sum();
+        if (sum > 3 * words.getOrDefault(en.getKey(), 0)) {
+          acronymCase.put(en.getKey(), mostFrequent(en.getValue()));
+        }
+      }
+    }
+    return acronymCase;
   }
 
   /** Leading words most of the guide's profile ids share, such as krcore or usdf, folded. */
@@ -570,12 +714,13 @@ final class Build {
   }
 
   String sdTitle(Map<String, Object> sd) {
-    String title = shortTitle(str(or(sd.get("title"), sd.get("name"))));
-    // a profile with only a name, such as PhdDeviceAlert
-    if (eq(sd.get("derivation"), "constraint") && fullmatch("[A-Za-z0-9]+", title) && search("[a-z][A-Z]", title)) {
-      return String.join(" ", splitName(title));
+    String title = str(or(sd.get("title"), sd.get("name"), sd.get("id")));
+    // a title that is an id or code name, such as KT2_Patient, ehealth-patient, or a profile with only a name, such as MedComCorePatient
+    if (fullmatch("[A-Za-z0-9]+(?:[_.-][A-Za-z0-9]+)+", title)
+      || eq(sd.get("derivation"), "constraint") && fullmatch("[A-Za-z0-9]+", title) && search("[a-z][A-Z]", title)) {
+      title = nameWords(title);
     }
-    return title;
+    return shortTitle(title);
   }
 
   /** Texts that say nothing about an element: base extension texts and a datatype's own description. */

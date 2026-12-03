@@ -172,8 +172,11 @@ final class Fhir {
     "ContactPoint|system", "http://hl7.org/fhir/contact-point-system", "ContactPoint|use", "http://hl7.org/fhir/contact-point-use",
     "HumanName|use", "http://hl7.org/fhir/name-use", "Address|use", "http://hl7.org/fhir/address-use",
     "Address|type", "http://hl7.org/fhir/address-type");
+  // the template translates these words where they end a label, as it does TYPE_TEXT
   static final Map<String, String> TYPE_WORDS = map("dateTime", "date and time", "boolean", "yes / no", "CodeableConcept", "coded", "Coding", "coded",
-    "string", "text", "Timing", "schedule", "integer", "number", "decimal", "number", "Reference", "reference");
+    "string", "text", "markdown", "text", "Timing", "schedule", "integer", "number", "positiveInt", "number", "unsignedInt", "number",
+    "integer64", "number", "decimal", "number", "Reference", "reference", "instant", "date and time", "canonical", "web address",
+    "uri", "web address", "url", "web address", "Quantity", "quantity", "SimpleQuantity", "quantity");
 
   static Map<String, String> map(String... kv) {
     Map<String, String> m = new LinkedHashMap<>();
@@ -525,9 +528,10 @@ final class Fhir {
 
   static String humanize(String name) {
     List<String> words = splitName(name);
-    if (words.isEmpty()) {
-      return name;
-    }
+    return words.isEmpty() ? name : cased(words);
+  }
+
+  static String cased(List<String> words) {
     List<String> out = new ArrayList<>();
     for (int i = 0; i < words.size(); i++) {
       String w = words.get(i);
@@ -535,6 +539,12 @@ final class Fhir {
         // kept as written
       } else if (ACRONYMS.containsKey(lower(w))) {
         w = ACRONYMS.get(lower(w));
+      } else if (ABBREVIATIONS.containsKey(lower(w))) {
+        w = ABBREVIATIONS.get(lower(w));
+        if (!out.isEmpty() && lower(out.get(out.size() - 1)).equals(w)) {
+          continue;
+        }
+        w = i == 0 ? capitalize(w) : w;
       } else if (fullmatch("[A-Za-z]{1,3}[0-9]+", w) || len(w) > 2 && isAlpha(w) && !search("[aeiouyAEIOUY]", w)) {
         w = upper(w);
       } else {
@@ -542,7 +552,8 @@ final class Fhir {
       }
       out.add(w);
     }
-    return String.join(" ", out);
+    // a prefix written as a word of its own, as in preAuthRef
+    return sub("\\b(Pre|pre) (?=[a-z]{3})", m -> m.group(1) + "-", String.join(" ", out));
   }
 
   static long upperCount(String w) {
@@ -765,6 +776,45 @@ final class Fhir {
     }
   }
 
+  /** Whether a folded word of an id shortens a word of the text (img for imaging, il for Israeli) or gives the initials of some (mrn). */
+  static boolean abbreviates(String w, String text) {
+    List<String> keys = new ArrayList<>();
+    for (String x : findall("[" + LATIN + "]+", text)) {
+      keys.add(fold(x));
+    }
+    StringBuilder rx = new StringBuilder();
+    for (int i = 0; i < w.length(); i++) {
+      rx.append(i > 0 ? ".*?" : "").append(Pattern.quote(w.substring(i, i + 1)));
+    }
+    Pattern p = re(rx + ".*");
+    for (String k : keys) {
+      if (k.length() > w.length() && head(w, 1).equals(head(k, 1)) && p.matcher(k).matches()) {
+        return true;
+      }
+    }
+    for (int i = 0; i < keys.size(); i++) {
+      StringBuilder b = new StringBuilder();
+      for (String k : keys.subList(i, Math.min(keys.size(), i + w.length()))) {
+        b.append(head(k, 1));
+      }
+      if (b.toString().equals(w)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A label's letters in lower case, in any script, so that Care team and Careteam compare equal. */
+  static String labelKey(String text) {
+    return sub("[\\W_]", "", lower(text));
+  }
+
+  /** A short text or title as a label: no leading article or Extension word (The priority of a message, FR conclusion extension). */
+  static String nameText(Object text) {
+    String t = sub(re("^(?:the|an?|extension)\\s+|\\s+extension$", Pattern.CASE_INSENSITIVE), "", strip(str(plain(text))));
+    return sentence(t, GERMAN.matcher(t).find());
+  }
+
   /** A phrase from a short text or title as a label: in sentence case unless German, with ids in it (valueBoolean, face-to-face) split. */
   static String sentence(String text, boolean german) {
     List<String> words = new ArrayList<>();
@@ -794,7 +844,12 @@ final class Fhir {
     return cap1(String.join(" ", out));
   }
 
-  static String typeSliceLabel(String last, Map<String, Object> e) {
+  static String typeWord(String code) {
+    return TYPE_WORDS.containsKey(code) ? TYPE_WORDS.get(code) : TYPE_TEXT.containsKey(code) ? TYPE_TEXT.get(code) : lower(humanize(code));
+  }
+
+  /** 'date and time' for a value[x] type slice such as deceased[x]:deceasedDateTime. */
+  static String typeSliceWords(String last, Map<String, Object> e) {
     String[] p = partition(last, ":");
     String head = p[0];
     String name = p[2];
@@ -805,11 +860,16 @@ final class Fhir {
     if (head.endsWith("[x]") && codes.size() == 1 && codes.get(0) instanceof String) {
       String c = (String) codes.get(0);
       if (name.equals(head.substring(0, head.length() - 3) + cap1(c))) {
-        String w = TYPE_WORDS.get(c);
-        return humanize(head) + " (" + (T(w) ? w : lower(humanize(c))) + ")";
+        return typeWord(c);
       }
     }
     return null;
+  }
+
+  /** 'Deceased (date and time)' for a value[x] type slice such as deceased[x]:deceasedDateTime. */
+  static String typeSliceLabel(String last, Map<String, Object> e) {
+    String words = typeSliceWords(last, e);
+    return T(words) ? humanize(partition(last, ":")[0]) + " (" + words + ")" : null;
   }
 
   static String parentId(String eid) {

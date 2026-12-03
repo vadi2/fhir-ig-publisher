@@ -692,6 +692,7 @@ final class Profile {
     for (Object extra : list(mapOr(cfg.get("attach")), eid)) {
       ((List<Object>) n.computeIfAbsent("children", z -> new ArrayList<>())).add(node(str(extra)));
     }
+    tidyNode(n, e);
     String whole = null;
     if (T(n.get("children")) && T(example) && (first1.equals(List.of("Timing")) || first1.equals(List.of("Dosage")) || eid.endsWith(".repeat"))) {
       List<Object> vals = resolve(listOf(example), pathSegs(eid), root(eid));
@@ -861,24 +862,73 @@ final class Profile {
     return false;
   }
 
-  private static Object prune(Object o, Set<Id> drop) {
-    if (o instanceof Map) {
-      Map<String, Object> m = new LinkedHashMap<>();
-      for (Map.Entry<String, Object> en : M(o).entrySet()) {
-        m.put(en.getKey(), prune(en.getValue(), drop));
-      }
-      return m;
+  /**
+   * Marks the type words a type slice's label ends in, and tidies the labels of its parts. tidy(n, e) in generate.py.
+   */
+  void tidyNode(Map<String, Object> n, Map<String, Object> e) {
+    String words = typeSliceWords(rpartition(id(e), ".")[2], e);
+    if (T(words) && str(n.get("label")).endsWith(" (" + words + ")")) {
+      n.put("labelType", words);
     }
-    if (o instanceof List) {
-      List<Object> l = new ArrayList<>();
-      for (Object v : L(o)) {
-        if (!drop.contains(new Id(v))) {
-          l.add(prune(v, drop));
+    Object kids = n.get("children");
+    if (kids instanceof List && T(kids)) {
+      tidyKids((List<Map<String, Object>>) kids);
+    }
+  }
+
+  /**
+   * Labels a reader can tell apart: a group whose one part has its name gives way to that part (Location > Location), and siblings of one name
+   * are told apart by their own titles or names (an extension usage beside the element usage).
+   */
+  void tidyKids(List<Map<String, Object>> kids) {
+    for (int i = 0; i < kids.size(); i++) {
+      Map<String, Object> c = kids.get(i);
+      List<Map<String, Object>> one = eq(c.get("type"), "group") && T(c.get("children")) ? maps(c.get("children")) : null;
+      if (one != null && one.size() == 1 && labelKey(str(one.get(0).get("label"))).equals(labelKey(str(c.get("label"))))
+        && !isSlice(str(get(one.get(0), "path", ""))) && !labels.containsKey(c.get("path"))) {
+        Map<String, Object> o = one.get(0);
+        o.put("card", combine(str(o.get("card")), str(c.get("card"))));
+        for (Map.Entry<String, Object> en : c.entrySet()) {
+          String k = en.getKey();
+          if (!List.of("children", "path", "card", "label", "type", "collapsed").contains(k) && !o.containsKey(k)) {
+            o.put(k, en.getValue());
+          }
+        }
+        kids.set(i, o);
+      }
+    }
+    Map<String, List<Map<String, Object>>> same = new LinkedHashMap<>();
+    for (Map<String, Object> c : kids) {
+      same.computeIfAbsent(labelKey(str(c.get("label"))), k -> new ArrayList<>()).add(c);
+    }
+    for (List<Map<String, Object>> g : same.values()) {
+      if (g.size() <= 1) {
+        continue;
+      }
+      // the base element keeps the name, the extensions and slices beside it take their own
+      List<Map<String, Object>> group = new ArrayList<>(g);
+      group.sort((p, q) -> Boolean.compare(isSlice(str(get(p, "path", ""))), isSlice(str(get(q, "path", "")))));
+      Set<String> taken = new HashSet<>();
+      for (Map<String, Object> c : kids) {
+        taken.add(labelKey(str(c.get("label"))));
+      }
+      for (Map<String, Object> c : group.subList(1, group.size())) {
+        Map<String, Object> x = byId.get(c.get("path"));
+        if (x == null || labels.containsKey(c.get("path")) || T(x.get("label"))) {
+          continue;
+        }
+        Object title = types(x).equals(List.of("Extension")) ? get(or(extSd(x), new LinkedHashMap<>()), "title") : null;
+        String lastSeg = rpartition(id(x), ".")[2];
+        String after = partition(lastSeg, ":")[2];
+        for (Object cand : Arrays.asList(title, x.get("short"), humanize(T(after) ? after : lastSeg))) {
+          if (nameLike(cand, x) && !taken.contains(labelKey(nameText(cand)))) {
+            c.put("label", words(nameText(cand), x));
+            taken.add(labelKey(str(c.get("label"))));
+            break;
+          }
         }
       }
-      return l;
     }
-    return o;
   }
 
   /** A type slice of a choice that only restates one of its types, as snapshot generators add one per type. */
@@ -1069,13 +1119,44 @@ final class Profile {
           ok = false;
         }
       }
+      // the same extension on a choice and on its type slice is one
+      if (ok && xid.startsWith(eid + ":")) {
+        int dot = xid.indexOf('.', eid.length());
+        String twin = eid + (dot < 0 ? xid.substring(xid.length() - 1) : xid.substring(dot));
+        Map<String, Object> te = byId.get(twin);
+        if (te == null) {
+          te = new LinkedHashMap<>();
+          te.put("id", "");
+          te.put("path", "");
+        }
+        if (visible(te)) {
+          ok = false;
+        }
+      }
       if (!ok) {
         continue;
       }
       Map<String, Object> n = node(xid);
       // optional when anything from it up to where it is drawn is, and repeating when any of that repeats: inside eid's group, or beside eid
       if (T(n.get("card"))) {
-        n.put("card", effectiveCard(xid, inside ? eid : parentId(eid)));
+        String stop = inside ? eid : parentId(eid);
+        n.put("card", effectiveCard(xid, stop));
+        // under a repeating part it is also given per repetition, e.g. 1..1 per line
+        String cur = xid;
+        String rootId = id(els.get(0));
+        while (T(parentId(cur)) && !parentId(cur).equals(stop) && !parentId(cur).equals(rootId)) {
+          String par = parentId(cur);
+          if (!isSlice(cur) && !eq(get(byIdOr(par), "max", "1"), "1")) {
+            String each = effectiveCard(xid, par);
+            if (!each.equals(n.get("card"))) {
+              String per = str(label(byId.get(par)));
+              n.put("each", each);
+              n.put("per", isLower(head(from(per, 1), 1)) ? lower(head(per, 1)) + from(per, 1) : per);
+            }
+            break;
+          }
+          cur = par;
+        }
       }
       String ownerId = parentId(parentId(xid));
       String[] p = rpartition(ownerId, ".");
@@ -1086,6 +1167,11 @@ final class Profile {
       }
       List<String> os = split(last(ownerId, "."), ":");
       String owner = byId.containsKey(ownerId) ? str(label(byId.get(ownerId))) : str(or(labels.get(ownerId), humanize(os.get(os.size() - 1))));
+      // one on a part of a part of a field drawn beside it also names that field, e.g. Category display translation
+      if (!inside && byId.containsKey(eid) && ownerId.startsWith(eid) && count(sub("^:[^.]*", "", ownerId.substring(eid.length())), ".") > 1) {
+        String field = sub(" \\([^()]*\\)$", "", str(label(byId.get(eid))));
+        owner = field + " " + (isLower(head(from(owner, 1), 1)) ? lower(head(owner, 1)) + from(owner, 1) : owner);
+      }
       if (!labels.containsKey(xid)) {
         n.put("label", ownedLabel(owner, n, x));
       }
@@ -1160,9 +1246,62 @@ final class Profile {
     }
     String typed = typeSliceLabel(lastSeg, e);
     if (T(typed) || !lastSeg.contains(":")) {
-      return acronyms(T(typed) ? typed : humanize(lastSeg), get(e, "short", ""));
+      return words(acronyms(T(typed) ? typed : humanize(lastSeg), get(e, "short", "")), e);
     }
-    return sliceLabel(e, split(lastSeg, ":").get(1));
+    return words(sliceLabel(e, split(lastSeg, ":").get(1)), e);
+  }
+
+  /**
+   * A label with run-together type names split (Careteam) and acronyms cased as the guide writes them (Gfe as GFE), unless the element's own
+   * texts write the word plainly (post office box, though POST is an acronym elsewhere).
+   */
+  String words(String label, Map<String, Object> e) {
+    Map<String, String> types = b.typeNames();
+    List<String> texts = new ArrayList<>();
+    for (Object x : Arrays.asList(e.get("short"), e.get("definition"), e.get("comment"))) {
+      if (x instanceof String) {
+        texts.add((String) x);
+      }
+    }
+    Set<String> plainWords = new HashSet<>();
+    for (String w : findall("[A-Za-z]+", String.join(" ", texts))) {
+      if (isLower(w) || isLower(w.substring(1))) {
+        plainWords.add(fold(w));
+      }
+    }
+    Map<String, String> cases = b.acronymCase();
+    List<String> out = new ArrayList<>();
+    List<String> ws = split(label, " ");
+    for (int i = 0; i < ws.size(); i++) {
+      String w = ws.get(i);
+      String k = fold(w);
+      if (isAlpha(w) && upperCount(w) <= 1) {
+        if (types.containsKey(k)) {
+          List<String> parts = splitName(types.get(k));
+          List<String> o = new ArrayList<>();
+          for (int j = 0; j < parts.size(); j++) {
+            o.add(i == 0 && j == 0 && isUpper(head(w, 1)) ? parts.get(j) : lower(parts.get(j)));
+          }
+          w = String.join(" ", o);
+        } else if (cases.containsKey(k) && !plainWords.contains(k)) {
+          w = cases.get(k);
+        }
+      }
+      out.add(w);
+    }
+    return String.join(" ", out);
+  }
+
+  /** A short text or title that reads as the name of a slice: a few words, not a sentence, a code list or the element's base text. */
+  boolean nameLike(Object textO, Map<String, Object> e) {
+    String text = strip(str(plain(T(textO) ? textO : "")));
+    Map<String, Object> sliced = byIdOr(parentId(id(e)));
+    if (text.isEmpty() || splitWs(text).size() > 6 || len(text) > 50 || !fullmatch("[" + LATIN + " '()/-]+", text)
+      || search("\\b(?:SHALL|SHOULD|MAY|MUST)\\b|^\\(", text) || IDENTIFIER.matcher(text).lookingAt()) {
+      return false;
+    }
+    String k = textKey(text);
+    return !b.generic(types(e)).contains(k) && !k.equals(textKey(sliced.get("short"))) && !k.equals(textKey(sliced.get("definition")));
   }
 
   /** A slice's label from its name, spelled the way its short text, extension or datatype profile title, or fixed code's display spells it. */
@@ -1172,7 +1311,7 @@ final class Profile {
     if (words.size() > 1 && List.of("extension", "ext").contains(fold(words.get(words.size() - 1))) && (path.endsWith(".extension") || path.endsWith(".modifierExtension"))) {
       words = words.subList(0, words.size() - 1);
     }
-    if (words.size() > 1 && fold(words.get(0)).equals("ext")) {
+    if (words.size() > 1 && (fold(words.get(0)).equals("ext") || fold(words.get(0)).equals(fold(rpartition(path, ".")[2])))) {
       words = words.subList(1, words.size());
     }
     // a prefix most of the guide's ids share is kept in capitals when short (US, NHS), else dropped (krcore, usdf)
@@ -1270,13 +1409,91 @@ final class Profile {
         }
       }
     }
+    // words of the name that none of its texts say, such as Il and Enc in enc-il-id, give way to its own title or short
+    Object title = types(e).equals(List.of("Extension")) ? get(or(extSd(e), new LinkedHashMap<>()), "title") : null;
+    Map<String, Object> sliced = byId.get(parentId(id(e)));
+    List<Object> saidTexts = new ArrayList<>(Arrays.asList(shortS, e.get("definition"), e.get("comment"), title, sliced != null ? label(sliced) : ""));
+    saidTexts.addAll(extTexts(e));
+    for (Object[] cd : shown) {
+      saidTexts.add(cd[1]);
+    }
+    List<String> saidStrs = new ArrayList<>();
+    for (Object x : saidTexts) {
+      if (x instanceof String) {
+        saidStrs.add((String) x);
+      }
+    }
+    Set<String> said = new HashSet<>();
+    for (String w : findall("[" + LATIN + "]+", String.join(" ", saidStrs))) {
+      said.add(fold(w));
+    }
+    for (String t : b.typeNames().values()) {
+      for (String w : splitName(t)) {
+        said.add(fold(w));
+      }
+    }
+    Set<String> stems = new HashSet<>();
+    for (String w : said) {
+      if (w.endsWith("s")) {
+        stems.add(w.substring(0, w.length() - 1));
+      }
+      if (w.endsWith("es")) {
+        stems.add(w.substring(0, w.length() - 2));
+      }
+    }
+    said.addAll(stems);
+    Set<String> known = new HashSet<>();
+    for (String w : ACRONYMS.values()) {
+      known.add(fold(w));
+    }
+    for (String w : ABBREVIATIONS.values()) {
+      known.add(fold(w));
+    }
+    // a long word is a word of its own, though a text spells a longer one (Antagonist, Antagonistensituation)
+    List<String> odd = new ArrayList<>();
+    for (String w : findall("[" + LATIN + "]+", humanize(String.join(" ", words)))) {
+      if (!said.contains(fold(w)) && !known.contains(fold(w)) && !isDigit(w) && len(fold(w)) <= 5) {
+        odd.add(fold(w));
+      }
+    }
+    if (!odd.isEmpty()) {
+      Set<Object> taken = new HashSet<>();
+      for (Map<String, Object> c : kidsOf(parentId(id(e)))) {
+        if (isSlice(id(c)) && !id(c).equals(id(e))) {
+          taken.add(c.get("short"));
+          taken.add(get(or(extSd(c), new LinkedHashMap<>()), "title"));
+        }
+      }
+      for (Object text : Arrays.asList(title, shortS)) {
+        if (nameLike(text, e) && !taken.contains(text)) {
+          boolean all = true;
+          for (String w : odd) {
+            if (!abbreviates(w, str(text))) {
+              all = false;
+              break;
+            }
+          }
+          if (all) {
+            return nameText(text);
+          }
+        }
+      }
+    }
     return fallback;
   }
 
   /** Codes a slice fixes, on itself, its codings or its code (a component or section slice). */
   List<Map<String, Object>> fixedCodings(Map<String, Object> e) {
     List<Map<String, Object>> out = new ArrayList<>();
-    for (String eid : List.of(id(e), id(e) + ".code")) {
+    // and on the part its slicing tells slices apart by, as category in adjudication:medicalmanagement
+    List<String> eids = new ArrayList<>(List.of(id(e), id(e) + ".code"));
+    for (Object d : list(or(get(byIdOr(parentId(id(e))), "slicing"), new LinkedHashMap<>()), "discriminator")) {
+      Object p = get(d, "path");
+      if (p instanceof String && fullmatch("[A-Za-z]+", (String) p) && !p.equals("code") && !p.equals("coding")) {
+        eids.add(id(e) + "." + p);
+      }
+    }
+    for (String eid : eids) {
       Object fv = fixedValue(byId.get(eid));
       if (fv instanceof Map) {
         for (Object c : has(fv, "code") ? listOf(fv) : list(fv, "coding")) {
@@ -1525,10 +1742,10 @@ final class Profile {
       boolean mandatory = min1(c);
       if (!replaced && (eq(get(binding, "strength", "example"), "example") || mandatory && strictness(cb) <= strictness(binding))) {
         binding = cb;
-        sliceOn = mandatory ? null : rpartition(id(c), ":")[2];
+        sliceOn = mandatory ? null : label(c);
         replaced = true;
       } else if (!split(str(cb.get("valueSet")), "|").get(0).equals(split(str(get(binding, "valueSet", "")), "|").get(0))) {
-        sliceParts.add(new Object[] {cb, rpartition(id(c), ":")[2]});
+        sliceParts.add(new Object[] {cb, label(c)});
       }
     }
     List<Object> targets = new ArrayList<>();
