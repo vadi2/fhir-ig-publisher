@@ -1,6 +1,11 @@
 package example.missing#any version not found in <packages>; its value sets show by name only
+us-core-patient: extension http://hl7.org/fhir/us/core/StructureDefinition/us-core-tribal-affiliation not found; add the package that defines it
+us-core-patient: extension http://hl7.org/fhir/us/core/StructureDefinition/us-core-birthsex not found; add the package that defines it
+us-core-patient: extension http://hl7.org/fhir/us/core/StructureDefinition/us-core-genderIdentity not found; add the package that defines it
 patient-demographics: Patient.identifier is not placed in any section; added to 'Other'
 patient-demographics: Patient.name is not placed in any section; added to 'Other'
 patient-demographics: Patient.telecom is not placed in any section; added to 'Other'
 patient-demographics: Patient.birthDate is not placed in any section; added to 'Other'
 patient-demographics: Patient.address is not placed in any section; added to 'Other'
+us-core-patient: extension http://hl7.org/fhir/us/core/StructureDefinition/us-core-sex not found; add the package that defines it
+DiagnosticReport-uv-ips: extension http://hl7.org/fhir/StructureDefinition/data-absent-reason not found; add the package that defines it
