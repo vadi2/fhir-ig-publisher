@@ -3,6 +3,7 @@ package org.hl7.fhir.igtools.publisher.clinicalviews;
 import static org.hl7.fhir.igtools.publisher.clinicalviews.Py.*;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -31,7 +32,7 @@ final class Fhir {
     "canonical", "text", "Attachment", "text", "ContactPoint", "text", "HumanName", "text", "Address", "text", "base64Binary", "text",
     "code", "coded", "Coding", "coded", "CodeableConcept", "coded", "Identifier", "id", "oid", "id", "uuid", "id", "id", "id",
     "Quantity", "quantity", "SimpleQuantity", "quantity", "Duration", "quantity", "Age", "quantity", "Distance", "quantity", "Count", "quantity",
-    "Money", "quantity", "Range", "text", "integer", "count", "positiveInt", "count", "unsignedInt", "count", "integer64", "count",
+    "Money", "quantity", "Range", "range", "integer", "count", "positiveInt", "count", "unsignedInt", "count", "integer64", "count",
     "decimal", "decimal", "Ratio", "ratio", "RatioRange", "ratio", "date", "date", "dateTime", "datetime", "instant", "datetime",
     "time", "time", "Period", "period", "boolean", "bool", "Reference", "link");
   static final Set<String> CONFORMANCE = Set.of("StructureDefinition", "ValueSet", "CodeSystem", "ConceptMap", "NamingSystem",
@@ -501,6 +502,33 @@ final class Fhir {
 
   static boolean isSlice(String eid) {
     return last(eid, ".").contains(":");
+  }
+
+  /** The one kind of field that holds every type of a choice, or None when they need different fields. */
+  static String choiceKind(List<String> types, Object bound) {
+    boolean coded = false;
+    for (String t : types) {
+      if ("coded".equals(TYPE_MAP.get(t))) {
+        coded = true;
+      }
+    }
+    // a coded concept has text of its own, so it takes plain text as well
+    Set<String> kinds = new LinkedHashSet<>();
+    for (String t : types) {
+      if (!(coded && (t.equals("string") || t.equals("markdown")))) {
+        kinds.add(TYPE_MAP.getOrDefault(t, "text"));
+      }
+    }
+    if (kinds.equals(Set.of("count", "decimal"))) {
+      return "decimal";
+    }
+    if (kinds.equals(Set.of("date", "datetime"))) {
+      return "datetime";
+    }
+    if (kinds.equals(Set.of("coded", "link"))) {
+      return T(bound) ? "coded" : "link";
+    }
+    return kinds.size() == 1 ? kinds.iterator().next() : null;
   }
 
   static boolean bindable(List<String> types) {

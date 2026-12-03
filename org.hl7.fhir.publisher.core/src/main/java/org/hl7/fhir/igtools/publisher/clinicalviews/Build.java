@@ -21,6 +21,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.hl7.fhir.exceptions.FHIRException;
@@ -85,6 +86,16 @@ final class Build {
   private final Map<String, Set<K>> releaseKeys = new HashMap<>();
 
   private final Map<Path, Object> parsed = new HashMap<>();
+  final Map<String, Map<Object, Map<String, Object>>> coreEls = new HashMap<>();
+  final Set<String> missing = new HashSet<>(); // extension definitions not found, warned about once
+  private Map<String, String> brands;
+  private Map<String, String> typeNames;
+  private Map<String, String> acronymCase;
+  private Map<String, Object> naming;
+  private Map<Object, String> sliceNames;
+  private final Map<List<Object>, Path> releases = new HashMap<>();
+  private Map<K, Object> more;
+  private Map<String, Set<Object>> bareVs;
 
   Build(Path out, String prefix, List<Path> packageDirs, Map<String, Object> manifest, Map<String, Object> expansionBundle, List<String> warnings) {
     this.out = out;
