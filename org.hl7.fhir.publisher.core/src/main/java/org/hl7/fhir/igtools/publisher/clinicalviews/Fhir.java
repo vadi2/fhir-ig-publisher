@@ -46,17 +46,117 @@ final class Fhir {
   static final Set<String> CONTACT_SYSTEMS = Set.of("phone", "fax", "email", "pager", "url", "sms", "other");
   static final Set<String> ADDRESS_KEYS = Set.of("id", "extension", "use", "type", "text", "line", "city", "district", "state", "postalCode", "country", "period");
   static final Map<String, String> KIND_WORDS = map("link", "reference", "coded", "code", "text", "text", "date", "date", "datetime", "date and time",
-    "quantity", "amount", "count", "number", "decimal", "number", "bool", "flag", "id", "identifier");
+    "quantity", "amount", "count", "number", "decimal", "number", "bool", "flag", "id", "identifier", "range", "range");
   static final Map<String, String> UNIT_WORDS = map("s", "second", "min", "minute", "h", "hour", "d", "day", "wk", "week", "mo", "month", "a", "year");
   static final Map<String, String> PART_BINDING = map("Coding", "code", "Ratio", "numerator.code", "Quantity", "code", "SimpleQuantity", "code",
     "Duration", "code", "Age", "code", "Distance", "code", "Count", "code", "Money", "currency");
   static final int MAX_VALUES = 12;
-  static final int MAX_OPTIONS = 60;
-  static final Map<String, String> SYSTEM_NAMES = map("http://loinc.org", "LOINC", "http://snomed.info/sct", "SNOMED CT", "http://unitsofmeasure.org", "UCUM");
+  // between example values of different repetitions, so that values holding commas stay apart
+  static final String SEP = " \u00b7 ";
+  static final int MAX_OPTIONS = 500;
+  static final Map<String, String> SYSTEM_NAMES = map("http://loinc.org", "LOINC", "http://snomed.info/sct", "SNOMED CT", "http://unitsofmeasure.org", "UCUM",
+    "http://hl7.org/fhir/sid/icd-10", "ICD-10", "http://hl7.org/fhir/sid/icd-10-cm", "ICD-10-CM", "http://hl7.org/fhir/sid/icd-9-cm", "ICD-9-CM",
+    "http://www.whocc.no/atc", "ATC", "http://www.nlm.nih.gov/research/umls/rxnorm", "RxNorm", "http://hl7.org/fhir/sid/ndc", "NDC",
+    "http://hl7.org/fhir/sid/cvx", "CVX", "http://www.ama-assn.org/go/cpt", "CPT", "http://dicom.nema.org/resources/ontology/DCM", "DICOM",
+    "urn:iso:std:iso:3166", "ISO 3166", "urn:ietf:bcp:47", "BCP 47", "urn:iso:std:iso:11073:10101", "ISO/IEEE 11073", "http://www.orpha.net", "Orphanet");
+  // short words a web address writes in lower case that stand for initials, as in icd-10-gm or local-drug-catalog
+  static final Set<String> SLUG_WORDS = Set.of("a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to", "not", "per", "via", "cs", "vs", "cat",
+    "day", "way", "use", "new", "old", "all", "end", "key", "age", "sex", "job", "law", "ear", "eye", "arm", "leg", "man", "son", "med", "lab");
   static final List<String> STRICT = List.of("required", "extensible", "preferred", "example");
   static final String CYRILLIC = "[\u0400-\u04ff]";
   static final Set<String> CYRILLIC_LANGS = Set.of("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn");
   static final String TRANSLATION = "http://hl7.org/fhir/StructureDefinition/translation";
+  // a template variable left unfilled when the package was made, such as {{title}} or ${DATE, T, D, -413}
+  static final Pattern PLACEHOLDER = re("\\{\\{[^{}]*\\}\\}|\\$\\{[^{}]*\\}");
+  static final String SNOMED = "http://snomed.info/sct";
+  static final Pattern LOINC_NAME = re("^([^:]+):[^:]*:[^:]*:[^:]*:[^:]*(?::[^:]*)?$");
+  static final Pattern SEMANTIC_TAG = re("\\s+\\(([^()\\d]+)\\)$");
+
+  /**
+   * Drops every text of a resource that holds an unfilled template variable, so that it reaches no reader, and a part left without its value
+   * or with nothing, such as an identifier, extension or parameter whose value was one. True when v itself is to be dropped.
+   */
+  static boolean unfilled(Object v) {
+    List<Object> dropped = new ArrayList<>();
+    if (v instanceof Map) {
+      Map<String, Object> m = M(v);
+      List<String> keys = new ArrayList<>(m.keySet());
+      for (int i = keys.size() - 1; i >= 0; i--) {
+        Object x = m.get(keys.get(i));
+        if (x instanceof String && PLACEHOLDER.matcher((String) x).find() || unfilled(x)) {
+          m.remove(keys.get(i));
+          dropped.add(keys.get(i));
+        }
+      }
+      if (dropped.isEmpty()) {
+        return false;
+      }
+      // an identifier without its value, an extension or parameter without its value[x]; a component keeps its code
+      if (m.isEmpty() || dropped.contains("value")) {
+        return true;
+      }
+      if (!Set.of("id", "url", "name").containsAll(m.keySet())) {
+        return false;
+      }
+      for (Object k : dropped) {
+        if (match("value[A-Z]", str(k)) != null) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (v instanceof List) {
+      List<Object> l = L(v);
+      for (int i = l.size() - 1; i >= 0; i--) {
+        Object x = l.get(i);
+        if (x instanceof String && PLACEHOLDER.matcher((String) x).find() || unfilled(x)) {
+          l.remove(i);
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Drops the semantic tag, such as (procedure) or (bevinding), from SNOMED CT displays: readers want the term, not the fully specified name.
+   * Concepts and designations inherit SNOMED CT from the system of the include or code system holding them.
+   */
+  static void untag(Object v, boolean snomed) {
+    if (v instanceof List) {
+      for (Object x : L(v)) {
+        untag(x, snomed);
+      }
+    } else if (v instanceof Map) {
+      Map<String, Object> m = M(v);
+      boolean sct = snomed || str(or(m.get("system"), "")).startsWith(SNOMED);
+      for (Map.Entry<String, Object> en : m.entrySet()) {
+        String k = en.getKey();
+        Object x = en.getValue();
+        if (x instanceof String && sct && (k.equals("display") || k.equals("value")) && (k.equals("display") || m.containsKey("language") || m.containsKey("use"))) {
+          Matcher t = SEMANTIC_TAG.matcher((String) x);
+          if (t.find() && t.group(1).equals(lower(t.group(1))) && t.start() > 0) {
+            en.setValue(((String) x).substring(0, t.start()));
+          }
+        } else if (x instanceof Map || x instanceof List) {
+          untag(x, sct && (k.equals("concept") || k.equals("contains") || k.equals("designation")));
+        }
+      }
+    }
+  }
+
+  /** What load() in generate.py does to a resource after parsing it: unfilled texts dropped, translated, SNOMED CT tags dropped. */
+  static void prepare(Object r, String text) {
+    if ((text == null || PLACEHOLDER.matcher(text).find()) && r instanceof Map && T(get(r, "resourceType"))) {
+      unfilled(r);
+    }
+    if (!LANG.get().equals(DEFAULT_LANG.get()) && r instanceof Map && T(get(r, "resourceType"))
+      && !sameLang(or(get(r, "language"), DEFAULT_LANG.get()), LANG.get())) {
+      localise(r);
+    }
+    if (r instanceof Map && (text == null || text.contains("snomed.info/sct"))) {
+      untag(r, eq(get(r, "resourceType"), "CodeSystem") && str(or(get(r, "url"), get(r, "supplements"), "")).startsWith(SNOMED));
+    }
+  }
   // the language the views are written in, and the guide's own language; resources are translated on load when they differ
   static final ThreadLocal<String> LANG = ThreadLocal.withInitial(() -> "en");
   static final ThreadLocal<String> DEFAULT_LANG = ThreadLocal.withInitial(() -> "en");
@@ -95,17 +195,44 @@ final class Fhir {
       return md;
     }
     String s = (String) md;
+    // mathematical bold and italic letters, used as emphasis in plain text, as the letters they are
+    s = sub("[\\x{1D400}-\\x{1D7FF}]", m -> java.text.Normalizer.normalize(m.group(), java.text.Normalizer.Form.NFKC), s);
     s = sub("!\\[[^\\]]*\\]\\([^)]*\\)", "", s);
+    s = sub("\\[\\[([^\\]|]+?)\\s*(?:\\|[^\\]]*)?\\]\\]", m -> m.group(1), s);
     s = sub("\\[([^\\]]+)\\]\\([^)]*\\)", m -> m.group(1), s);
+    s = sub("(?m)^\\s*\\[[^\\]]+\\]:\\s*\\S+.*$", "", s);
+    s = sub("\\[([^\\]]+)\\]\\[[^\\]]*\\]", m -> m.group(1), s);
+    s = sub("(?m)^\\s*\\|.*\\|\\s*$", "", s);
     s = sub("(\\*\\*|__)(.+?)\\1", m -> m.group(2), s);
+    s = sub("(?<![\\w*\\\\])([*_])(?=[^\\s*_])([^*_\\n]*?[^\\s*_\\\\])\\1(?![\\w*])", m -> m.group(2), s);
     s = sub("`([^`]+)`", m -> m.group(1), s);
+    s = sub("(?m)^(\\s*)[*+-]\\s+", m -> m.group(1) + "• ", s);
+    s = sub("\\\\([\\\\`*_{}\\[\\]()#+.!|<>-])", m -> m.group(1), s);
     s = sub(re("</?(?:br|p|li|div|tr|td|th|h\\d|ul|ol|table|blockquote)\\b[^<>]*>", Pattern.CASE_INSENSITIVE), " ", s);
-    s = sub(re("</?(?:a|abbr|b|code|em|i|span|strong|sub|sup|u|small)\\b[^<>]*>", Pattern.CASE_INSENSITIVE), "", s);
+    s = sub(re("</?(?:a|abbr|b|code|em|i|mark|span|strong|sub|sup|u|small)\\b[^<>]*>", Pattern.CASE_INSENSITIVE), "", s);
     return unescape(sub("(?m)^#+\\s+", "", s));
   }
 
-  static final Pattern ABBREVIATION = re("(?:\\b[A-Za-z]|(?:^|\\s)\\d{1,2}|\\b(?:vs|cf|approx|incl|bzw|ca|nr|no|dr|ggf|evtl|bijv|bv|zgn|resp|eg|ie))$",
+  static final Pattern ABBREVIATION = re("(?:\\b[A-Za-z]|(?:^|[\\s\"'(„“‘])\\d{1,2}|\\b(?:vs|cf|approx|incl|bzw|ca|nr|no|dr|ggf|evtl|bijv|bv|zgn|resp|eg|ie|abs|art|ziff|lit|bzgl|vgl|usw|inkl))$",
     Pattern.CASE_INSENSITIVE);
+  static final Pattern LIST_ITEM = re("^(?:[*+•-]|\\d+[.)])\\s+");
+  static final Set<String> PLACEHOLDER_TEXTS = Set.of("todo", "tbd", "tba", "to do", "to be done", "to be defined");
+  static final Pattern LANG_TAG = re("^\\[([a-z]{2,3}(?:-[a-z]{2,4})?)\\]\\s*", Pattern.CASE_INSENSITIVE);
+  static final Pattern FHIR_PATH = re("[A-Z][A-Za-z]+(?:\\.[a-z][A-Za-z]*(?:\\[x\\])?)+");
+
+  /**
+   * An element's text as read: plain, without the US Core USCDI marker; nothing for a bare element path, or a cross-version extension's
+   * text about one, such as 'R5: Immunization.basedOn (new:Reference(...))'. tidy(text) in generate.py.
+   */
+  static String tidyText(Object text) {
+    String t = sub("^(?:\\(USCDI\\)|ADDITIONAL USCDI:)\\s*", "", strip(str(plain(T(text) ? text : ""))));
+    Matcher xver = match("R\\d[A-Z]?:\\s*", t);
+    if (xver != null) {
+      t = sub("\\s*\\(new\\)$", "", t.substring(xver.end()));
+    }
+    return FHIR_PATH.matcher(rstrip(t, ".")).matches() || xver != null && FHIR_PATH.matcher(t).lookingAt() ? "" : t;
+  }
+
   static final Pattern CODE_LIST = re("^[\\w.-]+(?:\\s*\\|\\s*[\\w.-]+)+\\s*\\+?\\s*\\.?$");
   static final Pattern IDENTIFIER = re("^(?:[A-Za-z][a-z]+(?:[A-Z][a-z]+)+|\\S*\\[x\\])\\.?$");
   // base texts of every extension, also those SUSHI and Forge give a slice
@@ -113,7 +240,8 @@ final class Fhir {
     "value of extension", "additional content defined by implementations", "extensions that cannot be ignored",
     "may be used to represent additional information that is not part of the basic definition of the element",
     "may be used to represent additional information that is not part of the basic definition of the resource",
-    "value of extension - must be one of a constrained set of the data types (see extensibility for a list)");
+    "value of extension - must be one of a constrained set of the data types (see extensibility for a list)",
+    "value of extension - may be a resource or one of a constrained set of the data types (see extensibility in the spec for list)");
   static final Set<String> ANY_RESOURCE = Set.of("http://hl7.org/fhir/StructureDefinition/Resource", "http://hl7.org/fhir/StructureDefinition/DomainResource");
   static final Map<String, String> TYPE_TEXT = map("boolean", "yes / no", "string", "text", "markdown", "text", "code", "code", "Coding", "code",
     "CodeableConcept", "code", "integer", "number", "integer64", "number", "positiveInt", "number", "unsignedInt", "number", "decimal", "number",
@@ -170,21 +298,81 @@ final class Fhir {
     return p == null ? null : p instanceof String ? (String) p : str(p);
   }
 
+  /**
+   * Whether a line goes on in the next one: the next goes on in lower case, or the line ends at a comma, a number or a short word such as 'zur';
+   * not after the lead-in to a list.
+   */
+  static boolean wrapped(String line, String after) {
+    return !after.isEmpty() && !line.endsWith(":") && !LIST_ITEM.matcher(after).lookingAt()
+      && (match("[a-z0-9(]", after) != null || search("(?:[,;§]|(?:^|\\s)(?:[a-zäöüß]{1,3}|\\d+))$", line));
+  }
+
+  static String lstrip(String s) {
+    int a = 0;
+    while (a < s.length() && isSpace(s.codePointAt(a))) {
+      a += Character.charCount(s.codePointAt(a));
+    }
+    return s.substring(a);
+  }
+
   static String firstSentence(String text) {
-    String line = String.join(" ", splitWs(split(strip(text == null ? "" : text), "\n").get(0)));
-    Matcher m = re("[.!?](?=\\s|$)").matcher(line);
-    while (m.find()) {
-      String head = line.substring(0, m.end());
-      // not at e.g., z.B., a list number or inside brackets
-      if (!(m.group().equals(".") && ABBREVIATION.matcher(line.substring(0, m.start())).find() || count(head, "(") > count(head, ")"))) {
-        return head;
+    List<String> lines = new ArrayList<>();
+    for (String x : re("\\r\\n?|\\n").split(strip(text == null ? "" : text), -1)) {
+      lines.add(String.join(" ", splitWs(x)));
+    }
+    // the first line, with any lines it is hard-wrapped onto
+    int end = lines.size();
+    for (int k = 1; k < lines.size(); k++) {
+      if (!wrapped(lines.get(k - 1), lines.get(k))) {
+        end = k;
+        break;
       }
+    }
+    String para = String.join("\n", lines.subList(0, end));
+    Matcher m = re("[.!?](?=\\s|$)").matcher(para);
+    while (m.find()) {
+      String head = para.substring(0, m.end());
+      String rest = para.substring(m.end());
+      // not at e.g., z.B., a list number, inside brackets or quotes, or before a number such as Abs. 2; always at the end of a line
+      if (rest.startsWith("\n") || !(m.group().equals(".") && ABBREVIATION.matcher(para.substring(0, m.start())).find() || count(head, "(") > count(head, ")")
+        || count(head, "\"") % 2 != 0 || isDigit(lstripCp1(rest)))) {
+        return head.replace("\n", " ");
+      }
+    }
+    String line = para.replace("\n", " ");
+    if (line.endsWith(":")) {
+      // a lead-in to a list goes with the list
+      List<String> items = new ArrayList<>();
+      for (String x : lines.subList(end, lines.size())) {
+        if (!x.isEmpty()) {
+          items.add(LIST_ITEM.matcher(x).replaceAll(""));
+        }
+      }
+      List<String> out = new ArrayList<>();
+      out.add(line);
+      for (int k = 0; k < items.size(); k++) {
+        String x = items.get(k);
+        out.add(k == items.size() - 1 || search("[.!?;:,]$", x) ? x : x + ";");
+      }
+      return String.join(" ", out);
     }
     return line;
   }
 
+  /** rest.lstrip()[:1], by code point. */
+  private static String lstripCp1(String rest) {
+    String l = lstrip(rest);
+    return l.isEmpty() ? "" : l.substring(0, Character.charCount(l.codePointAt(0)));
+  }
+
   static final Map<String, String> ACRONYMS = map("id", "ID", "url", "URL", "uri", "URI", "uuid", "UUID", "oid", "OID", "fhir", "FHIR",
-    "html", "HTML", "xhtml", "XHTML");
+    "html", "HTML", "xhtml", "XHTML", "udi", "UDI", "etag", "ETag", "snomed", "SNOMED", "loinc", "LOINC", "icd", "ICD", "ucum", "UCUM");
+  // abbreviations ids use for a word, as in preAuthRef or sectionProceduresHx
+  static final Map<String, String> ABBREVIATIONS = map("auth", "authorization", "ref", "reference", "refs", "references", "desc", "description",
+    "param", "parameter", "params", "parameters", "hx", "history", "lic", "license", "num", "number", "prac", "practitioner", "org", "organization",
+    "hosp", "hospital", "loc", "location", "cat", "category", "mgmt", "management", "qty", "quantity", "dx", "diagnosis",
+    "addr", "address", "msg", "message", "req", "request", "emp", "employee", "ctrl", "control", "cert", "certification",
+    "img", "imaging", "enctr", "encounter", "doc", "document", "obs", "observation", "proc", "procedure");
   static final String LATIN = "0-9A-Za-zÀ-ɏ";
   static final Pattern GERMAN = re("[\u00e4\u00f6\u00fc\u00df\u00c4\u00d6\u00dc]|\\b(?:der|das|dem|und|oder|f\u00fcr|eines?|einer|nicht|wird|zur|zum|bei|mit|von|ist|im|auf|aller?)\\b"
     + "|\\w{3,}(?:ung|ungen|keit|heit|schaft)\\b");

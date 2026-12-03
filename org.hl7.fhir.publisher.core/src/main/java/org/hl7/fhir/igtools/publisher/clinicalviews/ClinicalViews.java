@@ -578,6 +578,9 @@ public class ClinicalViews {
     if (model.containsKey("all")) {
       trees.add(M(model.get("all")));
     }
+    for (Map<String, Object> t : trees) {
+      undouble(t, owner);
+    }
     List<Map<K, List<Map<String, Object>>>> shown = new ArrayList<>();
     for (Map<String, Object> t : trees) {
       Map<K, List<Map<String, Object>>> sh = new HashMap<>();

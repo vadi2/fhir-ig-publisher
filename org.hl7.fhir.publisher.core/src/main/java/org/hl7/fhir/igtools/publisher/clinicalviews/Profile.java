@@ -1331,8 +1331,9 @@ final class Profile {
         break;
       }
     }
-    if (T(definition) && !eq(definition, shortO)) {
-      n.put("def", plain(definition));
+    String def = re("^(?:ext|extension)\\s*:\\s*", Pattern.CASE_INSENSITIVE).matcher(tidyText(definition)).replaceFirst("");
+    if (T(def) && !eq(def, shortO) && !CODE_LIST.matcher(def).lookingAt()) {
+      n.put("def", def);
     }
     if (typ.equals("group")) {
       String ex = exampleValue(eid);
@@ -1352,44 +1353,110 @@ final class Profile {
     List<Map<String, Object>> xels = elements(ext, "snapshot");
     Map<String, Object> root = !xels.isEmpty() ? xels.get(0) : new LinkedHashMap<>();
     List<String> out = new ArrayList<>();
-    for (Object x : Arrays.asList(root.get("short"), ext.get("description"), root.get("definition"), get(or(byId.get(id(e) + ".value[x]"), new LinkedHashMap<>()), "short"))) {
+    Map<String, Object> value = or(byId.get(id(e) + ".value[x]"), new LinkedHashMap<>());
+    for (Object x : Arrays.asList(root.get("short"), ext.get("description"), root.get("definition"), value.get("short"), value.get("definition"))) {
       out.add(x instanceof String ? (String) x : "");
     }
     return out;
   }
 
-  /** The first text that says more than the label: not base boilerplate, a bare code list, an identifier or the extension's name. */
-  String description(Map<String, Object> e, Object label) {
+  /** The element of the base resource that an element of the profile constrains. */
+  Map<String, Object> coreElement(Map<String, Object> e) {
+    String path = str(or(get(or(e.get("base"), new LinkedHashMap<>()), "path"), e.get("path"), ""));
+    String res = split(path, ".").get(0);
+    Map<Object, Map<String, Object>> m = b.coreEls.get(res);
+    if (m == null) {
+      m = new HashMap<>();
+      Map<String, Object> csd = or(b.sdByUrl("http://hl7.org/fhir/StructureDefinition/" + res), new LinkedHashMap<>());
+      for (Map<String, Object> x : maps(get(csd, "snapshot", new LinkedHashMap<>()), "element")) {
+        m.putIfAbsent(x.get("path"), x);
+      }
+      b.coreEls.put(res, m);
+    }
+    return or(m.get(path), new LinkedHashMap<>());
+  }
+
+  /** A text of an element and whether it is the element's own rather than its binding's or base's. */
+  record DescText(String text, boolean own) {}
+
+  /**
+   * The texts that say more than the label (and `said`, such as a fixed value), best first: not base boilerplate, a bare code list, an
+   * identifier, an element path or the extension's name, nor text in another language; each with whether it is the element's own rather than its
+   * binding's or base's.
+   */
+  List<DescText> descTexts(Map<String, Object> e, Object label, List<Object> said) {
     String shortS = str(or(e.get("short"), ""));
-    String definition = firstSentence((String) e.get("definition"));
+    String definition = str(or(e.get("definition"), ""));
     Map<String, Object> ext = typeCodes(e).equals(List.of("Extension")) ? or(extSd(e), new LinkedHashMap<>()) : new LinkedHashMap<>();
     Set<String> skip = new HashSet<>(b.generic(types(e)));
-    for (Object x : Arrays.asList(label, ext.get("title"), ext.get("name"))) {
+    List<Object> named = new ArrayList<>(Arrays.asList(label, ext.get("title"), ext.get("name")));
+    named.addAll(said);
+    for (Object x : named) {
       if (x instanceof String) {
         skip.add(textKey(x));
       }
     }
     // a short that is a code list or in another script than the definition gives way to the definition
-    List<String> order = shortS.contains(" | ") || foreignScript(shortS) && !foreignScript(definition) ? List.of(definition, shortS) : List.of(shortS, definition);
-    List<String> raw = new ArrayList<>(order);
-    for (String x : extTexts(e)) {
-      raw.add(firstSentence(x));
-    }
-    List<String> cands = new ArrayList<>();
-    for (String x : raw) {
-      String c = strip(str(plain(x)));
-      String key = textKey(c);
-      if (!c.isEmpty() && !skip.contains(key) && !skip.contains(sub("^(?:ext|extension) | extension$", "", key))
-        && !CODE_LIST.matcher(c).find() && !IDENTIFIER.matcher(c).find()) {
-        cands.add(c);
+    boolean swap = shortS.contains(" | ") || foreignScript(shortS) && !foreignScript(definition);
+    List<Object> order = swap ? List.of(definition, shortS) : List.of(shortS, definition);
+    int shortAt = swap ? 1 : 0;
+    Map<String, Object> core = !types(e).equals(List.of("Extension")) ? coreElement(e) : new LinkedHashMap<>();
+    // when the profile's own texts say nothing, its binding's description or the base resource's
+    List<Object> own = new ArrayList<>(order);
+    own.addAll(extTexts(e));
+    List<Object> all = new ArrayList<>(own);
+    all.addAll(Arrays.asList(get(or(e.get("binding"), new LinkedHashMap<>()), "description"), core.get("short"), core.get("definition")));
+    List<Object[]> out = new ArrayList<>();
+    for (int k = 0; k < all.size(); k++) {
+      Object r = all.get(k);
+      String raw = k == shortAt ? shortS : r instanceof String ? firstSentence((String) r) : "";
+      String x = tidyText(raw);
+      Matcher tag = LANG_TAG.matcher(x);
+      boolean tagged = tag.lookingAt();
+      int at = tagged ? tag.end() : 0;
+      Matcher nm = re("(?:ext|extension)\\s*:\\s*", Pattern.CASE_INSENSITIVE).matcher(x.substring(at));
+      boolean isNamed = nm.lookingAt();
+      x = x.substring(at + (isNamed ? nm.end() : 0));
+      // a cross-version extension's title is the other version's short text, so says more than a name
+      boolean xver = match("R\\d[A-Z]?:", strip(raw)) != null;
+      String key = textKey(x);
+      String bare = sub("^(?:ext|extension) | extension$", "", key);
+      boolean skipped = skip.contains(key) || skip.contains(bare) || PLACEHOLDER_TEXTS.contains(key) || PLACEHOLDER_TEXTS.contains(bare);
+      if (!x.isEmpty() && !skipped && !CODE_LIST.matcher(x).lookingAt() && !IDENTIFIER.matcher(x).lookingAt() && (xver || !skip.contains(textKey(raw)))) {
+        // text marked as in another language than the views', and an extension's 'Extension: Its Title' or title, come last
+        boolean caps = true;
+        for (String w : findall("[^\\W\\d_]{4,}", x)) {
+          if (!Character.isUpperCase(w.codePointAt(0))) {
+            caps = false;
+          }
+        }
+        boolean titled = isNamed && caps || xver && skip.contains(textKey(raw));
+        boolean foreign = foreignScript(x) || tagged && !sameLang(tag.group(1), LANG.get());
+        out.add(new Object[] {foreign, titled, k >= own.size(), x});
       }
     }
-    for (String c : cands) {
-      if (!foreignScript(c)) {
-        return c;
+    out.sort((p, q) -> {
+      int c = Boolean.compare((Boolean) p[2], (Boolean) q[2]);
+      if (c == 0) {
+        c = Boolean.compare((Boolean) p[0], (Boolean) q[0]);
       }
+      return c != 0 ? c : Boolean.compare((Boolean) p[1], (Boolean) q[1]);
+    });
+    List<DescText> res = new ArrayList<>();
+    for (Object[] o : out) {
+      res.add(new DescText((String) o[3], !(Boolean) o[2]));
     }
-    return cands.isEmpty() ? "" : cands.get(0);
+    return res;
+  }
+
+  /** The first text that says more than the label (and `said`, such as a fixed value). */
+  String description(Map<String, Object> e, Object label) {
+    return description(e, label, List.of());
+  }
+
+  String description(Map<String, Object> e, Object label, List<Object> said) {
+    List<DescText> ts = descTexts(e, label, said);
+    return ts.isEmpty() ? "" : ts.get(0).text();
   }
 
   private static int strictness(Object binding) {
