@@ -776,6 +776,11 @@ final class Py {
     return s.toUpperCase(java.util.Locale.ROOT);
   }
 
+  /** str.casefold(), by full case mapping up and down. */
+  static String casefold(String s) {
+    return s.toUpperCase(java.util.Locale.ROOT).toLowerCase(java.util.Locale.ROOT);
+  }
+
   static String lower(String s) {
     return s.toLowerCase(java.util.Locale.ROOT);
   }

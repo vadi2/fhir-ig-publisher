@@ -265,28 +265,162 @@ final class Fhir {
     return String.join(" or ", dedupe(words));
   }
 
-  /** A UCUM unit as read: annotations without braces, nothing for the unit 1. */
-  static String unitText(String unit) {
-    unit = strip(sub("\\{([^{}]*)\\}", m -> m.group(1), unit));
-    return unit.equals("1") ? "" : unit;
+  static final Map<String, String> UCUM_ATOMS = map("Cel", "°C", "[degF]", "°F", "deg", "°", "[pi]", "π", "[in_i]", "in",
+    "[ft_i]", "ft", "[lb_av]", "lb", "[oz_av]", "oz", "[iU]", "IU", "[IU]", "IU", "meq", "mEq", "ueq", "µEq", "eq", "Eq", "mo", "month",
+    "wk", "week", "a", "year", "d", "day");
+
+  /** str.translate(SUPERSCRIPT): digits and minus as superscripts. */
+  static String superscript(String s) {
+    String from = "0123456789-";
+    String to = "⁰¹²³⁴⁵⁶⁷⁸⁹⁻";
+    StringBuilder b = new StringBuilder();
+    for (char c : s.toCharArray()) {
+      int k = from.indexOf(c);
+      b.append(k < 0 ? c : to.charAt(k));
+    }
+    return b.toString();
   }
 
-  /** A name for a value set that is not in the guide or its packages: the binding's own when its canonical ends in an OID. */
+  /**
+   * A UCUM unit as read: mmHg for mm[Hg], °C for Cel, µg for ug, m² for m2, 10⁹/L for 10*9/L, L/day for L/d, annotations without braces,
+   * nothing for the unit 1. A unit already written for people passes unchanged.
+   */
+  static String unitText(String unit) {
+    if (strip(unit).equals("1")) {
+      return "";
+    }
+    if (!search("[\\[*.]|\\b(?:Cel|meq|10\\d|[a-zA-Z]+\\d|u(?:g|L|l|mol|m|s|kat|IU|U|eq))\\b|^(?:d|wk|mo|a)$|/(?:d|a|wk|mo)\\b", unit)) {
+      return strip(sub("\\{([^{}]*)\\}", m -> m.group(1), unit));
+    }
+    // annotations in braces are words, kept as written
+    StringBuilder b = new StringBuilder();
+    Matcher m = re("\\{[^{}]*\\}").matcher(unit);
+    int at = 0;
+    while (m.find()) {
+      if (m.start() > at) {
+        b.append(unitReadable(unit.substring(at, m.start())));
+      }
+      b.append(m.group(), 1, m.group().length() - 1);
+      at = m.end();
+    }
+    if (at < unit.length()) {
+      b.append(unitReadable(unit.substring(at)));
+    }
+    return strip(b.toString());
+  }
+
+  private static String unitAtom(Matcher m, String part) {
+    String a = m.group();
+    if (UCUM_ATOMS.containsKey(a)) {
+      // day, week, month and year read as words alone or after a slash, as in L/day
+      return !List.of("d", "wk", "mo", "a").contains(a) || strip(part).equals(a) || m.start() > 0 && part.charAt(m.start() - 1) == '/' ? UCUM_ATOMS.get(a) : a;
+    }
+    if (a.startsWith("[")) {
+      return split(a.substring(1, a.length() - 1), "_").get(0);
+    }
+    // the UCUM prefix u is micro
+    return fullmatch("u(?:g|L|l|mol|m|s|kat|IU|U|eq)", a) ? "µ" + a.substring(1) : a;
+  }
+
+  private static String unitReadable(String part) {
+    String p = sub("\\[[^\\]]*\\]|[A-Za-z]+", m -> unitAtom(m, part), part);
+    p = sub("10[*^](-?\\d+)", m -> "10" + superscript(m.group(1)), p);
+    p = sub("(?<=[A-Za-zµ])(-?\\d+)\\b", m -> superscript(m.group(1)), p);
+    return sub("(?<=[^\\d\\s])\\.(?=[^\\d\\s])", "·", p);
+  }
+
+  /** A name for a value set that is not in the guide or its packages, never its URI or OID: the words of its canonical, else the binding's own name or description, else 'Value set'. */
   static String vsName(String url, Map<String, Object> binding) {
     List<String> segs = split(rstrip(url, "/"), "/");
     String tail = segs.get(segs.size() - 1);
-    if (fullmatch("(?:urn:oid:)?[0-9.]+", tail)) {
-      Object named = null;
-      for (Object x : list(binding, "extension")) {
-        if (x instanceof Map && eq(get(x, "url"), "http://hl7.org/fhir/StructureDefinition/elementdefinition-bindingName") && get(x, "valueString") instanceof String) {
-          named = get(x, "valueString");
-          break;
+    Matcher answers = re("https?://loinc\\.org/vs/(LL\\d+-\\d)").matcher(url);
+    if (answers.matches()) {
+      return "LOINC answer list " + answers.group(1);
+    }
+    // a web page or an OID says nothing about the codes; the binding may
+    boolean page = search("[.](?:html?|aspx?|php)\\b|[?#]", tail) || fullmatch("(?:urn:oid:)?[0-9.]+(?:--\\d+)?", tail);
+    String words = page ? "" : addressWords(url, true);
+    Object named = null;
+    for (Object x : list(binding, "extension")) {
+      if (x instanceof Map && eq(get(x, "url"), "http://hl7.org/fhir/StructureDefinition/elementdefinition-bindingName") && get(x, "valueString") instanceof String) {
+        named = get(x, "valueString");
+        break;
+      }
+    }
+    String about = rstrip(str(plain(firstSentence(str(or(binding.get("description"), binding.get("documentation"), ""))))), ".");
+    return T(words) ? words : T(named) ? humanize(str(named)) : 0 < len(about) && len(about) <= 120 ? about : "Value set";
+  }
+
+  /** A value set title with letters spelled out apart joined again, as HTTP Verb for 'H T T P Verb'. */
+  static String tidyTitle(String title) {
+    return sub("\\b[A-Z](?: [A-Z]\\b){2,}", m -> m.group().replace(" ", ""), strip(title));
+  }
+
+  /** A code system concept property's value as filter values write it, as 'true' or a code. */
+  static String propertyText(Map<String, Object> prop) {
+    for (Map.Entry<String, Object> en : prop.entrySet()) {
+      if (en.getKey().startsWith("value")) {
+        Object v = en.getValue() instanceof Map ? get(en.getValue(), "code") : en.getValue();
+        return v instanceof Boolean ? lower(str(v)) : str(v);
+      }
+    }
+    return null;
+  }
+
+  /** The allowed values of a coded element open to a whole code system. */
+  static String anyCode(Object title) {
+    return T(title) ? "Any code from " + str(title) : "Any code";
+  }
+
+  /** A URI with http and https, and a trailing slash, made alike for matching. */
+  static String canonicalKey(Object url) {
+    return sub("^https:", "http:", rstrip(strip(str(url)), "/"));
+  }
+
+  static String addressWords(String url) {
+    return addressWords(url, false);
+  }
+
+  /**
+   * The words of a code system's web address, as 'Local drug catalog' for http://fhir.example.org/cs/local-drug-catalog; '' for an OID or an
+   * address without a readable last part. With version, a value set's trailing version number and ValueSet marker go, as 'Body site' for
+   * .../ValueSet/body-site-1 or .../BodySiteVS.
+   */
+  static String addressWords(String url, boolean version) {
+    if (fullmatch("(?:urn:oid:)?[0-9.]+", url) || match("https?://", url) == null) {
+      return "";
+    }
+    List<String> segs = split(split(split(rstrip(url, "/"), "?").get(0), "#").get(0), "/");
+    String tail = segs.get(segs.size() - 1);
+    String[] hp = partition(url, "//");
+    String host = hp[1].isEmpty() ? url : hp[2];
+    if (!rstrip(host, "/").contains("/") || !search("[A-Za-z]{2}", tail) || fullmatch("[0-9.]+", tail)) {
+      return "";
+    }
+    tail = sub("\\.\\w+$", "", tail);
+    if (version) {
+      tail = sub("(?<=[A-Za-z])[-_]\\d+$", "", tail);
+      String t = sub("(?i)(?<=[a-z])[-_]?(?:vs|valueset)$|(?<=[a-z])VS$|(?<=_)VS_|^VS[-_]", "", tail);
+      tail = T(t) ? t : tail;
+    }
+    List<String> words = new ArrayList<>();
+    if (fullmatch("[a-z0-9_-]+", tail)) {
+      for (String w : tail.split("[-_]+")) {
+        if (!w.isEmpty()) {
+          words.add(isAlpha(w) && len(w) <= 3 && !SLUG_WORDS.contains(w) ? upper(w) : w);
         }
       }
-      String about = rstrip(str(plain(firstSentence(str(or(binding.get("description"), binding.get("documentation"), ""))))), ".");
-      return 0 < len(about) && len(about) <= 120 ? about : T(named) ? humanize(str(named)) : tail;
+    } else {
+      // a lower-case letter before capitals is part of the name, as in eHDSI or eReC
+      for (String w : tail.split("[-_]+")) {
+        if (match("[a-z][A-Z]{2}|[a-z][A-Z][a-z][A-Z]", w) != null) {
+          words.add(w);
+        } else {
+          words.addAll(splitName(w));
+        }
+      }
     }
-    return tail;
+    return words.isEmpty() ? "" : cased(words);
   }
 
   static String textKey(Object text) {
@@ -1446,8 +1580,12 @@ final class Fhir {
     if (T(c.get("abstract")) || T(c.get("inactive"))) {
       return true;
     }
+    // a property is named by its code or, in some code systems, by its URI such as http://hl7.org/fhir/concept-properties#status
     for (Object p : list(c, "property")) {
-      Object code = get(p, "code");
+      if (!(p instanceof Map)) {
+        continue;
+      }
+      String code = rpartition(str(or(get(p, "code"), "")), "#")[2];
       if (in(code, List.of("notSelectable", "abstract", "inactive")) && T(get(p, "valueBoolean"))) {
         return true;
       }

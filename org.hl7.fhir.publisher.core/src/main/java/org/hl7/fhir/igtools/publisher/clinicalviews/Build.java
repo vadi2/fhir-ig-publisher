@@ -162,9 +162,9 @@ final class Build {
       Map<String, Object> vs = M(load(f));
       localVs.put(vs.get("url"), vs.get("id"));
     }
-    if (expansionBundle != null && !LANG.get().equals(DEFAULT_LANG.get())) {
+    if (expansionBundle != null) {
       expansionBundle = M(deepCopy(expansionBundle));
-      localise(expansionBundle);
+      prepare(expansionBundle, null);
     }
     if (expansionBundle != null) {
       for (Object entry : list(expansionBundle, "entry")) {
@@ -269,11 +269,9 @@ final class Build {
 
   /** load without the cache, for files read once in bulk. */
   Object read(Path f) {
-    Object r = parse(readText(f), f.toString());
-    if (!LANG.get().equals(DEFAULT_LANG.get()) && r instanceof Map && T(get(r, "resourceType"))
-      && !sameLang(or(get(r, "language"), DEFAULT_LANG.get()), LANG.get())) {
-      localise(r);
-    }
+    String text = readText(f);
+    Object r = parse(text, f.toString());
+    prepare(r, text);
     return r;
   }
 
@@ -404,17 +402,19 @@ final class Build {
       return null;
     }
     Map<String, Object> base = or(sdByUrl(url), new LinkedHashMap<>());
-    List<String> segs = split(rstrip(url, "/"), "/");
-    Object title = or(base.get("title"), base.get("name"), segs.get(segs.size() - 1));
-    return dict("title", title, "href", webPage(url, base.get("version")));
+    return dict("title", titleFor(url), "href", webPage(url, base.get("version")));
   }
 
+  /**
+   * The published page of a resource from a dependency package, from its spec.internals; None when unknown. With a version, the page of that
+   * version's release when the package cache holds it.
+   */
   String webPage(Object url, Object version) {
     Path f = packages().get(url);
     if (f == null) {
       return null;
     }
-    Path dir = f.getParent();
+    Path dir = T(version) ? releaseOf(f.getParent(), str(url), version) : f.getParent();
     if (!internals.containsKey(dir)) {
       Path spec = dir.resolve("other").resolve("spec.internals");
       Map<String, Object> sp = Files.exists(spec) ? M(parse(readText(spec), spec.toString())) : new LinkedHashMap<>();
@@ -429,9 +429,109 @@ final class Build {
     return T(page) && T(web) ? web + "/" + str(page) : null;
   }
 
+  /**
+   * The cached release of a package that holds a resource at the given version, as US Core 7.0.0 for a binding to one of its value sets with
+   * |7.0.0 when the guide depends on 6.1.0; the package itself when there is none.
+   */
+  Path releaseOf(Path pkgDir, String url, Object version) {
+    List<Object> key = List.of(pkgDir, url, version);
+    if (!releases.containsKey(key)) {
+      Path meta = pkgDir.resolve("package.json");
+      Object name = Files.exists(meta) ? get(parse(readText(meta), meta.toString()), "name") : null;
+      Path found = pkgDir;
+      for (Path d : T(name) ? packageDirs : List.<Path>of()) {
+        Path other = d.resolve(str(name) + "#" + str(version)).resolve("package");
+        Path idx = other.resolve(".index.json");
+        if (!other.equals(pkgDir) && Files.exists(idx)) {
+          boolean hit = false;
+          for (Object e : list(load(idx), "files")) {
+            if (eq(get(e, "url"), url) && eq(get(e, "version"), version)) {
+              hit = true;
+              break;
+            }
+          }
+          if (hit) {
+            found = other;
+            break;
+          }
+        }
+      }
+      releases.put(key, found);
+    }
+    return releases.get(key);
+  }
+
+  /**
+   * A code system's name for readers, never its URI or OID: its title, a known name, the title of a NamingSystem for it, the words of its
+   * address, or for an OID the name of the coding slice a profile of the guide gives it; '' when there are none.
+   */
   Object systemTitle(Object url) {
     Map<String, Object> cs = packages().containsKey(url) ? M(load(packages().get(url))) : new LinkedHashMap<>();
-    return or(get(cs, "title"), get(cs, "name"), SYSTEM_NAMES.containsKey(url) ? SYSTEM_NAMES.get(url) : url);
+    String u = str(url);
+    return or(get(cs, "title"), get(cs, "name"), SYSTEM_NAMES.get(u), SYSTEM_NAMES.get(rstrip(u, "/").replace("https:", "http:")), namingTitle(u),
+      addressWords(u), sliceTitle(u));
+  }
+
+  /** The title of a NamingSystem of the guide or its packages that has the URI or OID as an identifier. */
+  Object namingTitle(String url) {
+    if (naming == null) {
+      naming = new HashMap<>();
+      packages();
+      List<Path> files = new ArrayList<>(glob(out, "NamingSystem-*.json"));
+      List<Path> pk = new ArrayList<>();
+      pk.add(corePkg);
+      pk.addAll(depPkgs);
+      for (Path p : pk) {
+        Path idx = p != null ? p.resolve(".index.json") : null;
+        if (idx != null && Files.exists(idx)) {
+          for (Object e : list(load(idx), "files")) {
+            if (eq(get(e, "resourceType"), "NamingSystem") && T(get(e, "filename"))) {
+              files.add(p.resolve(str(get(e, "filename"))));
+            }
+          }
+        }
+      }
+      for (Path f : files) {
+        Map<String, Object> ns;
+        try {
+          ns = M(load(f));
+        } catch (ValueError | FHIRException e) {
+          continue;
+        }
+        if (ns == null) {
+          continue;
+        }
+        String about = rstrip(str(plain(firstSentence(str(or(ns.get("description"), ""))))), ".");
+        Object title = or(ns.get("title"), 0 < len(about) && len(about) <= 80 ? about : ns.get("name") instanceof String ? humanize((String) ns.get("name")) : null);
+        for (Object u : T(title) ? list(ns, "uniqueId") : List.of()) {
+          String v = str(or(get(u, "value"), ""));
+          String key = eq(get(u, "type"), "oid") && !v.startsWith("urn:") ? "urn:oid:" + v : v;
+          naming.putIfAbsent(canonicalKey(key), title);
+        }
+      }
+    }
+    return naming.get(canonicalKey(url));
+  }
+
+  /** The name of a coding slice that a profile of the guide fixes to this system, as SKS for urn:oid:1.2.208.176.2.4. */
+  String sliceTitle(String url) {
+    if (sliceNames == null) {
+      sliceNames = new HashMap<>();
+      for (Map<String, Object> sd : sds.values()) {
+        for (Map<String, Object> e : elements(sd, "snapshot")) {
+          Matcher m = re("\\.coding:([^.:]+)(\\.system)?$").matcher(str(get(e, "id", "")));
+          if (!m.find()) {
+            continue;
+          }
+          Object fixed = fixedValue(e);
+          Object system = m.group(2) != null ? fixed : fixed instanceof Map ? get(fixed, "system") : null;
+          if (system instanceof String && !re("(?:coding|code)?\\d*", Pattern.CASE_INSENSITIVE).matcher(m.group(1)).matches()) {
+            sliceNames.putIfAbsent(system, humanize(m.group(1)));
+          }
+        }
+      }
+    }
+    return sliceNames.get(url);
   }
 
   String titleFor(String url) {
@@ -1134,8 +1234,176 @@ final class Build {
     if (knownRank.getOrDefault(key, 3) <= 1 && !hasLang(system, code)) {
       return known.get(key);
     }
-    Object hit = or(csCache.get(system).get(code), known.get(key), seen.get(key));
-    return T(hit) ? hit : vsDisplay(system, code);
+    Object hit = or(csCache.get(system).get(code), known.get(key), seen.get(key), vsDisplay(system, code));
+    return T(hit) ? hit : moreDisplay(system, code);
+  }
+
+  /**
+   * Display of a code that no code system or value set of the guide's packages gives, from other local sources: the codings the guide's and its
+   * dependencies' profiles fix, the dependencies' examples, the same value sets in the other cached versions of their packages, and the base
+   * specification's own expansions. No terminology server is asked.
+   */
+  Object moreDisplay(Object system, Object code) {
+    if (eq(system, "http://unitsofmeasure.org") && code instanceof String) {
+      String t = unitText((String) code);
+      return !t.isEmpty() && !t.equals(code) ? t : null;
+    }
+    if (!T(system) || !T(code)) {
+      return null;
+    }
+    if (more == null) {
+      more = new HashMap<>();
+      packages();
+      for (Map<String, Object> sd : sds.values()) {
+        moreProfile(sd);
+      }
+      for (Path pkg : depPkgs) {
+        Path idx = pkg.resolve(".index.json");
+        for (Object e : Files.exists(idx) ? list(load(idx), "files") : List.of()) {
+          if (!eq(get(e, "resourceType"), "StructureDefinition")) {
+            continue;
+          }
+          try {
+            moreProfile(M(load(pkg.resolve(str(get(e, "filename"))))));
+          } catch (ValueError | FHIRException e2) {
+            continue;
+          }
+        }
+        Path ex = pkg.resolve("example").resolve(".index.json");
+        for (Object e : Files.exists(ex) ? list(load(ex), "files") : List.of()) {
+          Object r;
+          try {
+            r = load(pkg.resolve("example").resolve(str(get(e, "filename"))));
+          } catch (ValueError | FHIRException e2) {
+            continue;
+          }
+          for (Map<String, Object> c : allCodings(r)) {
+            if (T(ownDisplay(c, get(r, "language")))) {
+              moreAdd(c, new LinkedHashMap<>());
+            }
+          }
+        }
+      }
+      // the value sets that list codes without displays, in the versions of their packages other than the one used
+      vsDisplay("", "");
+      Set<Path> used = new HashSet<>();
+      for (Path p : depPkgs) {
+        used.add(real(p));
+      }
+      for (Map.Entry<String, Set<Object>> en : bareVs.entrySet()) {
+        List<Path> others = new ArrayList<>();
+        for (Path d : packageDirs) {
+          for (Path x : glob(d, en.getKey() + "#*")) {
+            Path pk = x.resolve("package");
+            if (Files.isDirectory(pk) && !used.contains(real(pk))) {
+              others.add(pk);
+            }
+          }
+        }
+        others.sort((a, b) -> semverCompare(split(b.getParent().getFileName().toString(), "#").get(1), split(a.getParent().getFileName().toString(), "#").get(1)));
+        for (Path pk : others) {
+          Path idx = pk.resolve(".index.json");
+          for (Object e : Files.exists(idx) ? list(load(idx), "files") : List.of()) {
+            if (!eq(get(e, "resourceType"), "ValueSet") || !en.getValue().contains(get(e, "url"))) {
+              continue;
+            }
+            Object r;
+            try {
+              r = load(pk.resolve(str(get(e, "filename"))));
+            } catch (ValueError | FHIRException e2) {
+              continue;
+            }
+            for (Object inc : list(get(r, "compose", new LinkedHashMap<>()), "include")) {
+              for (Object c : list(inc, "concept")) {
+                if (has(c, "code") && T(get(inc, "system"))) {
+                  Map<String, Object> cc = new LinkedHashMap<>(M(c));
+                  cc.put("system", get(inc, "system"));
+                  moreAdd(cc, r);
+                }
+              }
+            }
+          }
+        }
+      }
+      // the expansions of the base specification's value sets, published in its examples package; the guide's FHIR release first
+      String rel = corePkg != null ? split(split(corePkg.getParent().getFileName().toString(), "#").get(0), ".").get(2) : "";
+      List<Path> found = new ArrayList<>();
+      for (Path d : packageDirs) {
+        for (Path x : glob(d, "hl7.fhir.r*.examples#*")) {
+          Path f = x.resolve("package").resolve("Bundle-valueset-expansions.json");
+          if (Files.isRegularFile(f)) {
+            found.add(f);
+          }
+        }
+      }
+      found.sort((a, b) -> {
+        String na = a.getParent().getParent().getFileName().toString();
+        String nb = b.getParent().getParent().getFileName().toString();
+        int c = Boolean.compare(split(split(nb, "#").get(0), ".").get(2).equals(rel), split(split(na, "#").get(0), ".").get(2).equals(rel));
+        return c != 0 ? c : semverCompare(split(nb, "#").get(1), split(na, "#").get(1));
+      });
+      for (Path f : found) {
+        Object bundle;
+        try {
+          bundle = load(f);
+        } catch (ValueError | FHIRException e2) {
+          continue;
+        }
+        for (Object e : list(bundle, "entry")) {
+          Object vs = or(get(e, "resource"), new LinkedHashMap<>());
+          for (Map<String, Object> c : flattenContains(list(get(vs, "expansion", new LinkedHashMap<>()), "contains"))) {
+            if (T(c.get("code")) && T(c.get("system"))) {
+              moreAdd(c, vs);
+            }
+          }
+        }
+      }
+    }
+    return more.get(new K(split(str(system), "|").get(0), code));
+  }
+
+  private static Path real(Path p) {
+    try {
+      return p.toRealPath();
+    } catch (IOException e) {
+      return p.toAbsolutePath().normalize();
+    }
+  }
+
+  private void moreAdd(Map<String, Object> c, Object res) {
+    Object d = or(langDisplay(c, res), designated(c));
+    if (d instanceof String && !strip((String) d).isEmpty() && !d.equals(c.get("code")) && !foreignScript((String) d)) {
+      more.putIfAbsent(new K(split(str(c.get("system")), "|").get(0), c.get("code")), d);
+    }
+  }
+
+  private void moreProfile(Map<String, Object> sd) {
+    List<Object> els = asList(or(get(get(sd, "snapshot", new LinkedHashMap<>()), "element"), get(get(sd, "differential", new LinkedHashMap<>()), "element"), new ArrayList<>()));
+    Map<Object, Object> parts = new HashMap<>();
+    for (Object e : els) {
+      for (Map.Entry<String, Object> kv : M(e).entrySet()) {
+        if (kv.getKey().startsWith("fixed") || kv.getKey().startsWith("pattern")) {
+          parts.put(get(e, "id"), kv.getValue());
+        }
+      }
+    }
+    for (Object e : els) {
+      for (Map.Entry<String, Object> kv : M(e).entrySet()) {
+        if (kv.getKey().startsWith("fixed") || kv.getKey().startsWith("pattern")) {
+          for (Map<String, Object> c : allCodings(kv.getValue())) {
+            moreAdd(c, sd);
+          }
+        }
+      }
+      // a Coding fixed part by part: .system, .code and .display
+      String eid = str(or(get(e, "id"), ""));
+      if (eid.endsWith(".code") && parts.get(eid) instanceof String) {
+        String stem = eid.substring(0, eid.length() - 5);
+        if (parts.get(stem + ".system") instanceof String) {
+          moreAdd(dict("system", parts.get(stem + ".system"), "code", parts.get(eid), "display", parts.get(stem + ".display")), sd);
+        }
+      }
+    }
   }
 
   /** Display a value set of the guide or its dependencies gives a code it lists, for code systems no package holds. */
@@ -1143,6 +1411,7 @@ final class Build {
     if (vsConcepts == null) {
       vsConcepts = new HashMap<>();
       packages();
+      bareVs = new LinkedHashMap<>();
       List<Path> files = new ArrayList<>(glob(out, "ValueSet-*.json"));
       for (Path pkg : depPkgs) {
         files.addAll(glob(pkg, "ValueSet-*.json"));
@@ -1154,16 +1423,69 @@ final class Build {
         } catch (ValueError e) {
           continue;
         }
+        List<Object[]> listed = new ArrayList<>();
         for (Object inc : list(get(vs, "compose", new LinkedHashMap<>()), "include")) {
           for (Object c : list(inc, "concept")) {
-            if (has(c, "code") && T(langDisplay(c, vs))) {
-              vsConcepts.putIfAbsent(new K(get(inc, "system"), get(c, "code")), langDisplay(c, vs));
-            }
+            listed.add(new Object[] {get(inc, "system"), c});
+          }
+        }
+        boolean bare = false;
+        for (Object[] x : listed) {
+          if (has(x[1], "code") && !T(get(x[1], "display"))) {
+            bare = true;
+          }
+        }
+        if (T(get(vs, "url")) && bare) {
+          Object pid = f.getParent().equals(out) ? pkg.get("name") : split(f.getParent().getParent().getFileName().toString(), "#").get(0);
+          if (T(pid)) {
+            bareVs.computeIfAbsent(str(pid), k -> new LinkedHashSet<>()).add(get(vs, "url"));
+          }
+        }
+        for (Map<String, Object> c : flattenContains(list(get(vs, "expansion", new LinkedHashMap<>()), "contains"))) {
+          listed.add(new Object[] {c.get("system"), c});
+        }
+        for (Object[] x : listed) {
+          Object c = x[1];
+          Object d = has(c, "code") ? or(langDisplay(c, vs), designated(c)) : null;
+          if (T(d) && eq(x[0], "http://loinc.org") && LOINC_NAME.matcher(str(d)).lookingAt()) {
+            // a LOINC fully specified name, Component:Property:Time:System:Scale:Method: its component reads best
+            Matcher m = LOINC_NAME.matcher(str(d));
+            m.lookingAt();
+            vsConcepts.putIfAbsent(new K("loinc-name", get(c, "code")), m.group(1));
+          } else if (T(d)) {
+            vsConcepts.putIfAbsent(new K(x[0], get(c, "code")), d);
           }
         }
       }
     }
-    return !eq(system, "http://unitsofmeasure.org") ? vsConcepts.get(new K(system, code)) : null;
+    if (eq(system, "http://unitsofmeasure.org")) {
+      return null;
+    }
+    Object d = vsConcepts.get(new K(system, code));
+    return T(d) ? d : eq(system, "http://loinc.org") ? vsConcepts.get(new K("loinc-name", code)) : null;
+  }
+
+  /** True when a binding's value set holds only UCUM units. */
+  boolean unitsOnly(Object binding) {
+    Object vs = get(or(binding, new LinkedHashMap<>()), "valueSet");
+    return T(vs) && new HashSet<>(vsSystems(split(str(vs), "|").get(0))).equals(Set.of("http://unitsofmeasure.org"));
+  }
+
+  /** The usable codes, with their displays, of a complete code system the guide itself defines; None for any other. */
+  Map<Object, Object> systemCodes(Object system) {
+    display(system, "");
+    Path f = localCs.get(system);
+    Map<String, Object> cs = f != null ? M(load(f)) : new LinkedHashMap<>();
+    if (!eq(cs.get("content"), "complete")) {
+      return null;
+    }
+    Map<Object, Object> out = new LinkedHashMap<>();
+    for (Map<String, Object> c : flattenConcepts(get(cs, "concept", new ArrayList<>()))) {
+      if (c.containsKey("code") && !unusable(c)) {
+        out.put(c.get("code"), or(display(system, c.get("code")), c.get("code")));
+      }
+    }
+    return out;
   }
 
   boolean hasLang(Object system, Object code) {
@@ -1238,7 +1560,8 @@ final class Build {
       return null;
     }
     for (Object f : list(inc, "filter")) {
-      if (!eq(get(f, "property"), "concept") || !in(get(f, "op"), List.of("is-a", "descendent-of", "is-not-a", "="))) {
+      boolean hierarchy = in(get(f, "property"), List.of("concept", "code"));
+      if (!in(get(f, "op"), hierarchy ? List.of("is-a", "descendent-of", "is-not-a", "=", "in") : List.of("=", "in"))) {
         return null;
       }
     }
@@ -1262,34 +1585,60 @@ final class Build {
     }
     List<Object> out = null;
     for (Object f : list(inc, "filter")) {
-      Object top = get(f, "value");
-      if (!codes.contains(top)) {
-        return null;
-      }
-      List<Object> below = new ArrayList<>();
-      Set<Object> belowSet = new HashSet<>();
-      List<Object> todo = new ArrayList<>(kids.getOrDefault(top, List.of()));
-      while (!todo.isEmpty()) {
-        Object c = todo.remove(0);
-        if (!belowSet.contains(c)) {
-          below.add(c);
-          belowSet.add(c);
-          todo.addAll(kids.getOrDefault(c, List.of()));
-        }
-      }
       Object op = get(f, "op");
+      List<Object> values = new ArrayList<>();
+      if (eq(op, "in")) {
+        for (String v : split(str(get(f, "value", "")), ",")) {
+          values.add(strip(v));
+        }
+      } else {
+        values.add(str(get(f, "value", "")));
+      }
       List<Object> picked = new ArrayList<>();
-      if (!eq(op, "descendent-of")) {
-        picked.add(top);
-      }
-      if (!eq(op, "=")) {
-        picked.addAll(below);
-      }
-      if (eq(op, "is-not-a")) {
-        picked = new ArrayList<>();
+      if (!in(get(f, "property"), List.of("concept", "code"))) {
         for (Map<String, Object> c : flat) {
-          if (!eq(c.get("code"), top) && !belowSet.contains(c.get("code"))) {
-            picked.add(c.get("code"));
+          for (Object pr : list(c, "property")) {
+            if (eq(get(pr, "code"), get(f, "property")) && values.contains(propertyText(M(pr)))) {
+              picked.add(c.get("code"));
+              break;
+            }
+          }
+        }
+      } else if (eq(op, "in")) {
+        for (Object v : values) {
+          if (!codes.contains(v)) {
+            return null;
+          }
+        }
+        picked = values;
+      } else {
+        Object top = values.get(0);
+        if (!codes.contains(top)) {
+          return null;
+        }
+        List<Object> below = new ArrayList<>();
+        Set<Object> belowSet = new HashSet<>();
+        List<Object> todo = new ArrayList<>(kids.getOrDefault(top, List.of()));
+        while (!todo.isEmpty()) {
+          Object c = todo.remove(0);
+          if (!belowSet.contains(c)) {
+            below.add(c);
+            belowSet.add(c);
+            todo.addAll(kids.getOrDefault(c, List.of()));
+          }
+        }
+        if (!eq(op, "descendent-of")) {
+          picked.add(top);
+        }
+        if (!eq(op, "=")) {
+          picked.addAll(below);
+        }
+        if (eq(op, "is-not-a")) {
+          picked = new ArrayList<>();
+          for (Map<String, Object> c : flat) {
+            if (!eq(c.get("code"), top) && !belowSet.contains(c.get("code"))) {
+              picked.add(c.get("code"));
+            }
           }
         }
       }
@@ -1374,8 +1723,16 @@ final class Build {
   }
 
   Map<String, Object> packageExpansion(Object url) {
+    return packageExpansion(url, List.of());
+  }
+
+  /**
+   * Expand an HL7 value set that the publisher did not, when it only lists whole code systems, codes, filters this can work out, or other such
+   * value sets.
+   */
+  Map<String, Object> packageExpansion(Object url, List<Object> within) {
     Path f = packages().get(url);
-    if (f == null) {
+    if (f == null || within.contains(url)) {
       return null;
     }
     Map<String, Object> vs = M(load(f));
@@ -1402,6 +1759,37 @@ final class Build {
     }
     for (Object incO : list(get(vs, "compose", new LinkedHashMap<>()), "include")) {
       Map<String, Object> inc = M(incO);
+      if (T(inc.get("valueSet")) && !inc.containsKey("system")) {
+        // the codes all the named value sets share
+        List<Object> deeper = new ArrayList<>(within);
+        deeper.add(url);
+        List<Map<String, Object>> parts = new ArrayList<>();
+        for (Object v : asList(inc.get("valueSet"))) {
+          Map<String, Object> x = packageExpansion(v, deeper);
+          if (!T(x) || !x.containsKey("expansion")) {
+            return byName;
+          }
+          parts.add(x);
+        }
+        Set<K> shared = null;
+        for (Map<String, Object> x : parts) {
+          Set<K> ks = new HashSet<>();
+          for (Object c : list(x.get("expansion"), "contains")) {
+            ks.add(new K(get(c, "system"), get(c, "code")));
+          }
+          if (shared == null) {
+            shared = ks;
+          } else {
+            shared.retainAll(ks);
+          }
+        }
+        for (Object c : list(parts.get(0).get("expansion"), "contains")) {
+          if (shared.contains(new K(get(c, "system"), get(c, "code")))) {
+            contains.add(M(c));
+          }
+        }
+        continue;
+      }
       List<Object> picked = T(inc.get("filter")) && !T(inc.get("concept")) ? filterCodes(inc, f) : null;
       if ((T(inc.get("filter")) && picked == null) || T(inc.get("valueSet")) || !inc.containsKey("system")) {
         return byName;

@@ -2779,6 +2779,17 @@ final class Profile {
     if (!xels.isEmpty() && info == null) {
       info = extValue(xels, id(xels.get(0)));
     }
+    if (info == null && xels.isEmpty()) {
+      // an extension whose definition is not loaded takes its type from the example
+      String url = str(or(first0(get(type0(e), "profile")), ""));
+      if (T(url) && b.missing.add(url)) {
+        b.warnEach(pid + ": extension " + url + " not found; add the package that defines it");
+      }
+      String seen = exampleType(eid);
+      if (T(seen)) {
+        return new Object[] {listOf(seen), new LinkedHashMap<String, Object>(), new ArrayList<>()};
+      }
+    }
     return info != null ? info : new Object[] {listOf("string"), new LinkedHashMap<String, Object>(), new ArrayList<>()};
   }
 
@@ -2847,20 +2858,22 @@ final class Profile {
 
   Map<Object, Object> addBinding(Map<String, Object> n, Map<String, Object> binding, Object on, Object system) {
     String full = str(binding.get("valueSet"));
-    String url = split(full, "|").get(0);
+    String[] uv = partition(full, "|");
+    String url = uv[0];
+    String version = uv[2];
     Map<String, Object> vs = b.expansions.get(url);
     if (!T(vs)) {
       vs = b.packageExpansion(b.packages().containsKey(full) ? full : url);
     }
     Map<String, Object> v0 = or(vs, new LinkedHashMap<>());
     Object strength = get(binding, "strength", "");
-    String title = strip(str(or(v0.get("title"), v0.get("name"), vsName(url, binding))));
+    String title = tidyTitle(str(or(v0.get("title"), v0.get("name"), vsName(url, binding))));
     Map<String, Object> nvs = dict("title", title, "strength", strength, "url", url);
     n.put("vs", nvs);
     if (b.localVs.containsKey(url)) {
       nvs.put("page", "ValueSet-" + str(b.localVs.get(url)) + ".html");
-    } else if (T(b.webPage(url, null))) {
-      nvs.put("href", b.webPage(url, null));
+    } else if (T(b.webPage(url, version)) || match("https?://", url) != null) {
+      nvs.put("href", or(b.webPage(url, version), url));
     }
     List<Object> also = new ArrayList<>();
     for (Map<String, Object> a : additionalBindings(binding)) {
@@ -2871,8 +2884,10 @@ final class Profile {
     if (!also.isEmpty()) {
       nvs.put("also", also);
     }
+    // a part's name, or a coding slice's label
+    Object onText = on != null && PART_ORDER.contains(on) ? humanize(str(on)) : on;
     if (T(on)) {
-      nvs.put("on", humanize(str(on)));
+      nvs.put("on", onText);
     }
     List<Map<String, Object>> contains = new ArrayList<>();
     for (Map<String, Object> c : flattenContains(get(get(v0, "expansion", new LinkedHashMap<>()), "contains", new ArrayList<>()))) {
@@ -2938,10 +2953,59 @@ final class Profile {
     }
     boolean listable = count instanceof Long && total <= MAX_VALUES;
     nvs.put("total", count);
-    List<Object> shown = new ArrayList<>();
+    List<Map<String, Object>> usable = new ArrayList<>();
     for (Map<String, Object> c : contains) {
       if (!unusable(c)) {
-        shown.add(or(c.get("display"), c.get("code")));
+        usable.add(c);
+      }
+    }
+    List<Object> shown = new ArrayList<>();
+    for (Map<String, Object> c : usable) {
+      shown.add(or(c.get("display"), c.get("code")));
+    }
+    Map<String, List<Integer>> same = new LinkedHashMap<>();
+    for (int i = 0; i < shown.size(); i++) {
+      same.computeIfAbsent(casefold(str(shown.get(i))), z -> new ArrayList<>()).add(i);
+    }
+    Map<String, String> names = new HashMap<>();
+    Map<K, Object> labelsBy = new HashMap<>();
+    for (List<Integer> group : same.values()) {
+      List<Map<String, Object>> cs = new ArrayList<>();
+      Set<K> keys = new HashSet<>();
+      Set<Object> codesIn = new HashSet<>();
+      for (int i : group) {
+        Map<String, Object> c = usable.get(i);
+        cs.add(c);
+        keys.add(new K(c.get("system"), c.get("code")));
+        codesIn.add(c.get("code"));
+      }
+      if (group.size() < 2 || keys.size() < 2) {
+        continue;
+      }
+      // options that read the same are told apart by their code, or their code system when the codes match too
+      List<Object> tags = new ArrayList<>();
+      for (int j = 0; j < group.size(); j++) {
+        Map<String, Object> c = cs.get(j);
+        if (eq(shown.get(group.get(j)), c.get("code")) || codesIn.size() < cs.size()) {
+          String sy = str(or(c.get("system"), ""));
+          if (!names.containsKey(sy)) {
+            String name = !sy.isEmpty() ? str(or(SYSTEM_NAMES.get(sy), b.systemTitle(sy))) : "";
+            names.put(sy, match("(https?|urn):", name) != null ? rpartition(rstrip(name, "/"), "/")[2] : name);
+          }
+          tags.add(names.get(sy));
+        } else {
+          tags.add(c.get("code"));
+        }
+      }
+      if (new HashSet<>(tags).size() < 2) {
+        continue; // codes that differ only by case already read apart
+      }
+      for (int j = 0; j < group.size(); j++) {
+        if (T(tags.get(j))) {
+          int i = group.get(j);
+          shown.set(i, str(shown.get(i)) + " (" + str(tags.get(j)) + ")");
+          labelsBy.put(new K(cs.get(j).get("system"), cs.get(j).get("code")), shown.get(i));
+        }
       }
     }
     List<Object> vals = (List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>());
@@ -2951,7 +3015,7 @@ final class Profile {
     if (systemUris) {
       // nothing to list
     } else if (T(on) && !shown.isEmpty() && listable) {
-      vals.add(humanize(str(on)) + ": " + joinS(", ", shown));
+      vals.add(str(onText) + ": " + joinS(", ", shown));
     } else if (!shown.isEmpty() && listable) {
       List<Object> scores = new ArrayList<>();
       for (Map<String, Object> c : contains) {
@@ -2986,10 +3050,18 @@ final class Profile {
         n.put("more", total - opts.size());
       }
     }
-    Map<Object, Object> out = new LinkedHashMap<>();
+    Map<Object, Set<Object>> codes = new LinkedHashMap<>();
     for (Map<String, Object> c : contains) {
       if (c.containsKey("code")) {
-        out.put(c.get("code"), c.get("display"));
+        K k = new K(c.get("system"), c.get("code"));
+        codes.computeIfAbsent(c.get("code"), z -> new HashSet<>()).add(labelsBy.containsKey(k) ? labelsBy.get(k) : c.get("display"));
+      }
+    }
+    // a code two systems of the value set share, with different displays, is left to the example's own system
+    Map<Object, Object> out = new LinkedHashMap<>();
+    for (Map.Entry<Object, Set<Object>> en : codes.entrySet()) {
+      if (en.getValue().size() == 1) {
+        out.put(en.getKey(), en.getValue().iterator().next());
       }
     }
     return out;
@@ -3016,7 +3088,9 @@ final class Profile {
   /** An R5 binding.additional entry: its value set, purpose and the condition (usage) under which it applies. */
   Map<String, Object> additionalBinding(Map<String, Object> a) {
     String full = str(a.get("valueSet"));
-    String url = split(full, "|").get(0);
+    String[] uv = partition(full, "|");
+    String url = uv[0];
+    String version = uv[2];
     Map<String, Object> vs = b.expansions.get(url);
     if (!T(vs)) {
       vs = b.packageExpansion(b.packages().containsKey(full) ? full : url);
@@ -3025,8 +3099,9 @@ final class Profile {
     String implicit = url.endsWith("/vs") ? url.substring(0, url.length() - 3) : null;
     Object title = or(vs.get("title"), vs.get("name"));
     if (!T(title)) {
-      title = implicit != null ? "Any code from " + str(b.systemTitle(implicit)) : vsName(url, a);
+      title = implicit != null ? anyCode(b.systemTitle(implicit)) : vsName(url, a);
     }
+    title = tidyTitle(str(title));
     Map<String, Object> out = dict("title", title, "strength", get(a, "purpose", ""));
     Object doc = a.get("documentation");
     Object note = or(a.get("shortDoco"), len(str(or(doc, ""))) <= 120 ? doc : "");
@@ -3036,12 +3111,14 @@ final class Profile {
     if (b.localVs.containsKey(url)) {
       out.put("page", "ValueSet-" + str(b.localVs.get(url)) + ".html");
     } else {
-      String w = b.webPage(url, null);
+      String w = b.webPage(url, version);
       if (!T(w) && implicit != null) {
         w = b.webPage(implicit, null);
       }
       if (T(w)) {
         out.put("href", w);
+      } else if (match("https?://", url) != null) {
+        out.put("href", url);
       }
     }
     List<String> when = new ArrayList<>();
