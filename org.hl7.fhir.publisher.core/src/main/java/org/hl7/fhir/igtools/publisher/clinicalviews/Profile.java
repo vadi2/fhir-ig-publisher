@@ -782,7 +782,7 @@ final class Profile {
     for (Object extra : list(mapOr(cfg.get("attach")), eid)) {
       ((List<Object>) n.computeIfAbsent("children", z -> new ArrayList<>())).add(node(str(extra)));
     }
-    tidyNode(n, e);
+    finishLabels(n, e);
     String whole = null;
     if (T(n.get("children")) && T(example) && (first1.equals(List.of("Timing")) || first1.equals(List.of("Dosage")) || eid.endsWith(".repeat"))) {
       List<Object> vals = resolve(listOf(example), pathSegs(eid), root(eid));
@@ -973,16 +973,16 @@ final class Profile {
   }
 
   /**
-   * Marks the type words a type slice's label ends in, and tidies the labels of its parts. tidy(n, e) in generate.py.
+   * Marks the type words a type slice's label ends in, and tidies the labels of its parts. finish_labels(n, e) in generate.py.
    */
-  void tidyNode(Map<String, Object> n, Map<String, Object> e) {
+  void finishLabels(Map<String, Object> n, Map<String, Object> e) {
     String words = typeSliceWords(rpartition(id(e), ".")[2], e);
     if (T(words) && str(n.get("label")).endsWith(" (" + words + ")")) {
       n.put("labelType", words);
     }
     Object kids = n.get("children");
     if (kids instanceof List && T(kids)) {
-      tidyKids((List<Map<String, Object>>) kids);
+      siblingLabels((List<Map<String, Object>>) kids);
     }
   }
 
@@ -990,7 +990,7 @@ final class Profile {
    * Labels a reader can tell apart: a group whose one part has its name gives way to that part (Location > Location), and siblings of one name
    * are told apart by their own titles or names (an extension usage beside the element usage).
    */
-  void tidyKids(List<Map<String, Object>> kids) {
+  void siblingLabels(List<Map<String, Object>> kids) {
     for (int i = 0; i < kids.size(); i++) {
       Map<String, Object> c = kids.get(i);
       List<Map<String, Object>> one = eq(c.get("type"), "group") && T(c.get("children")) ? maps(c.get("children")) : null;
@@ -1027,11 +1027,33 @@ final class Profile {
         if (x == null || labels.containsKey(c.get("path")) || T(x.get("label"))) {
           continue;
         }
-        Object title = types(x).equals(List.of("Extension")) ? get(or(extSd(x), new LinkedHashMap<>()), "title") : null;
+        Object title = extTitle(x);
         String lastSeg = rpartition(id(x), ".")[2];
         String after = partition(lastSeg, ":")[2];
-        for (Object cand : Arrays.asList(title, x.get("short"), humanize(T(after) ? after : lastSeg))) {
-          if (nameLike(cand, x) && !taken.contains(labelKey(nameText(cand)))) {
+        // the profile's own short first; a text the others of the name share, as the same extension on two fields, tells nothing apart
+        Set<String> copied = new HashSet<>();
+        List<Object> ts = new ArrayList<>();
+        ts.add(title);
+        ts.addAll(extTexts(x));
+        for (Object t : ts) {
+          if (T(t)) {
+            copied.add(textKey(t));
+          }
+        }
+        Object own = !copied.contains(textKey(x.get("short"))) ? x.get("short") : null;
+        Set<String> shared = new HashSet<>();
+        for (Map<String, Object> o : group) {
+          if (o != c) {
+            Map<String, Object> y = byId.containsKey(o.get("path")) ? byId.get(o.get("path")) : new LinkedHashMap<>();
+            for (Object t : Arrays.asList(y.get("short"), extTitle(y))) {
+              if (T(t)) {
+                shared.add(textKey(t));
+              }
+            }
+          }
+        }
+        for (Object cand : Arrays.asList(own, title, x.get("short"), humanize(T(after) ? after : lastSeg))) {
+          if (nameLike(cand, x) && !taken.contains(labelKey(nameText(cand))) && !shared.contains(textKey(cand))) {
             c.put("label", words(nameText(cand), x));
             taken.add(labelKey(str(c.get("label"))));
             break;
@@ -1039,6 +1061,10 @@ final class Profile {
         }
       }
     }
+  }
+
+  private Object extTitle(Map<String, Object> x) {
+    return T(x) && types(x).equals(List.of("Extension")) ? get(or(extSd(x), new LinkedHashMap<>()), "title") : null;
   }
 
   /** A type slice of a choice that only restates one of its types, as snapshot generators add one per type. */
@@ -1613,11 +1639,25 @@ final class Profile {
       known.add(fold(w));
     }
     // a long word is a word of its own, though a text spells a longer one (Antagonist, Antagonistensituation)
-    List<String> odd = new ArrayList<>();
+    // and so is one the texts join to part of the next, as Teil in TeilSummen (Teilsumme), unlike max in maxOccurs
+    List<String> ws = new ArrayList<>();
     for (String w : findall("[" + LATIN + "]+", humanize(String.join(" ", words)))) {
-      if (!said.contains(fold(w)) && !known.contains(fold(w)) && !isDigit(w) && len(fold(w)) <= 5) {
-        odd.add(fold(w));
+      ws.add(fold(w));
+    }
+    List<String> odd = new ArrayList<>();
+    for (int i = 0; i < ws.size(); i++) {
+      String w = ws.get(i);
+      if (said.contains(w) || known.contains(w) || isDigit(w) || len(w) > 5) {
+        continue;
       }
+      if (i + 1 < ws.size()) {
+        String part = w + head(ws.get(i + 1), 3);
+        String whole = w + ws.get(i + 1);
+        if (said.stream().anyMatch(x -> x.startsWith(part)) && said.stream().noneMatch(x -> x.startsWith(whole))) {
+          continue;
+        }
+      }
+      odd.add(w);
     }
     if (!odd.isEmpty()) {
       Set<Object> taken = new HashSet<>();
