@@ -1580,6 +1580,9 @@ final class Profile {
       typ = (String) cfgType;
     }
     Map<String, Object> n = base(e, typ);
+    if (typ.equals("coded") && "code".equals(code)) {
+      n.put("option", true);
+    }
     if (types.size() > 1) {
       n.put("typeText", typeText(types));
     } else if (typ.equals("text") && List.of("Range", "Timing", "Attachment", "Signature").contains(code)) {
