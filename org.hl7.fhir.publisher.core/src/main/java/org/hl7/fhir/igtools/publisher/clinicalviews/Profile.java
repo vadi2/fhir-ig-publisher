@@ -2626,7 +2626,12 @@ final class Profile {
       }
     }
     List<Object> vals = (List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>());
-    if (T(on) && !shown.isEmpty() && listable) {
+    // identifier or code system URIs mean nothing to a reader; the value set link says where they come from
+    boolean systemUris = "system".equals(on) && contains.stream().filter(c -> c.containsKey("code"))
+        .allMatch(c -> str(c.get("code")).matches("(?s)(https?|urn):.*"));
+    if (systemUris) {
+      // nothing to list
+    } else if (T(on) && !shown.isEmpty() && listable) {
       vals.add(humanize(str(on)) + ": " + joinS(", ", shown));
     } else if (!shown.isEmpty() && listable) {
       List<Object> scores = new ArrayList<>();
