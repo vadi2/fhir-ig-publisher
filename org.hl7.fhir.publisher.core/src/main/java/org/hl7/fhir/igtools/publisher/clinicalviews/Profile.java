@@ -2110,7 +2110,8 @@ final class Profile {
       ((List<Object>) M(n.get("vs")).computeIfAbsent("also", z -> new ArrayList<>())).add(also);
     }
     List<Object> systems = T(binding.get("valueSet")) ? b.vsSystems(split(str(binding.get("valueSet")), "|").get(0)) : new ArrayList<>();
-    List<String> exs = exampleValues(eid, codes, systems, false);
+    Map<String, Object> exOpts = new LinkedHashMap<>();
+    List<String> exs = exampleValues(eid, codes, systems, false, exOpts);
     if (!exs.isEmpty()) {
       n.put("ex", listing(exs));
     }
@@ -2118,10 +2119,14 @@ final class Profile {
       n.put("exs", Py.head(exs, MAX_VALUES));
     }
     if (!exs.isEmpty() && partition(eid, ".")[2].contains(".")) {
-      List<String> fx = Py.head(exampleValues(eid, codes, systems, true), MAX_VALUES);
+      List<String> fx = Py.head(exampleValues(eid, codes, systems, true, exOpts), MAX_VALUES);
       if (!fx.equals(Py.head(exs, MAX_VALUES))) {
         n.put("fx", fx);
       }
+    }
+    if (!exOpts.isEmpty()) {
+      // the listed option each coded example stands for, where the form names it otherwise
+      n.put("exOpts", exOpts);
     }
     List<Map<String, Object>> suggested = typ.equals("coded") && code.equals("CodeableConcept") && T(binding.get("valueSet")) ? childFixed(eid, true) : new ArrayList<>();
     if (!suggested.isEmpty() && childFixed(eid, false).isEmpty()) {

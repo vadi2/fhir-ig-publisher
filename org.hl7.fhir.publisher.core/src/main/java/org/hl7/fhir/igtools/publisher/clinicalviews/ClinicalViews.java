@@ -216,13 +216,13 @@ public class ClinicalViews {
     }
     JsonObject site = new JsonObject();
     site.add("profiles", profiles);
-    files.put("_data/clinicalviews.json", JsonParser.compose(site, true));
+    files.put("_data/clinicalviews.json", compose(site, true));
     return files;
   }
 
   private static String script(JsonObject data) {
     // the data is loaded with a script tag, so a "</script>" in a string must not end it
-    return "window.CV_DATA = " + JsonParser.compose(data, false).replace("<", "\\u003c") + ";\n";
+    return "window.CV_DATA = " + compose(data, false).replace("<", "\\u003c") + ";\n";
   }
 
   /** Messages about what could not be read or placed, from the last build. */
@@ -881,7 +881,7 @@ public class ClinicalViews {
     JsonObject cfg = config == null ? null : JsonParser.parseObject(Files.readString(Path.of(config), StandardCharsets.UTF_8), false, true);
     ClinicalViews cv = new ClinicalViews(dir.toFile(), packages, manifest, expansions);
     // the last of --lang en,sv is written, the first being the guide's own
-    String json = JsonParser.compose(cv.build(cfg, langs, langs.get(langs.size() - 1)), true);
+    String json = compose(cv.build(cfg, langs, langs.get(langs.size() - 1)), true);
     for (String w : cv.warnings()) {
       System.err.println("warning: " + w);
     }
