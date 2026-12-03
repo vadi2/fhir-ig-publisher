@@ -25,6 +25,7 @@ final class Fhir {
 
   static final Set<String> ROOT_TECH = Set.of("meta", "implicitRules", "language", "text", "contained");
   static final Set<String> ANY_TECH = Set.of("id", "extension", "modifierExtension");
+  static final Set<String> DOC_KEYS = Set.of("short", "definition", "comment", "requirements", "alias");
   static final Set<String> LEAF_TYPES = Set.of("Identifier", "CodeableConcept", "Coding", "Quantity", "SimpleQuantity", "Duration", "Age",
     "Distance", "Count", "Period", "Reference", "CodeableReference", "Ratio", "RatioRange", "Range", "Annotation", "ContactPoint", "Money",
     "Attachment", "Signature", "Extension", "Narrative");
@@ -927,6 +928,12 @@ final class Fhir {
     List<String> segs = split(path, ".");
     String last = segs.get(segs.size() - 1);
     return !isSlice((String) e.get("id")) && (ANY_TECH.contains(last) || (ROOT_TECH.contains(last) && segs.size() - 1 == 1));
+  }
+
+  /** An element only systems use, with all its parts: the resource's id, meta, implicitRules, language, text, contained, and a Bundle entry's fullUrl. */
+  static boolean isTechnical(Map<String, Object> e) {
+    List<String> segs = split(str(e.get("path")), ".");
+    return segs.size() > 1 && (ROOT_TECH.contains(segs.get(1)) || segs.size() == 2 && segs.get(1).equals("id")) || eq(e.get("path"), "Bundle.entry.fullUrl");
   }
 
   static boolean isTypeMarker(Map<String, Map<String, Object>> byId, String eid) {

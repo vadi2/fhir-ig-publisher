@@ -28,9 +28,11 @@ final class Profile {
   final String pid;
   final Map<String, Object> cfg;
   final Map<String, Object> sd;
-  final List<Map<String, Object>> els;
+  List<Map<String, Object>> els;
   final Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
   final Set<Object> diff = new LinkedHashSet<>();
+  // in a profile without Must Support, what it constrains: not an element whose only change is its documentation
+  final Set<Object> constrained = new LinkedHashSet<>();
   final Map<String, List<Map<String, Object>>> kids = new HashMap<>();
   final Map<String, Object> labels;
   final Map<String, Object> descs;
@@ -67,6 +69,13 @@ final class Profile {
     }
     for (Map<String, Object> e : elements(sd, "differential")) {
       diff.add(e.get("id"));
+      for (String k : e.keySet()) {
+        String bare = k.startsWith("_") ? k.substring(1) : null;
+        if (!DOC_KEYS.contains(k) && !(bare != null && DOC_KEYS.contains(bare)) && !List.of("id", "path", "sliceName").contains(k)) {
+          constrained.add(e.get("id"));
+          break;
+        }
+      }
     }
     for (Map<String, Object> e : els.subList(Math.min(1, els.size()), els.size())) {
       kids.computeIfAbsent(parentId((String) e.get("id")), k -> new ArrayList<>()).add(e);
@@ -158,22 +167,31 @@ final class Profile {
 
   // ---------- selection ----------
 
+  /** Child elements, with the extension and modifierExtension elements replaced by their slices, the extensions after the element's own parts. */
   List<Map<String, Object>> children(String eid) {
     List<Map<String, Object>> out = new ArrayList<>();
+    List<Map<String, Object>> later = new ArrayList<>();
     for (Map<String, Object> c : kidsOf(eid)) {
       if (isSlice(id(c))) {
         continue;
       }
       if (id(c).equals(eid + ".extension") || id(c).equals(eid + ".modifierExtension")) {
+        List<Map<String, Object>> found = new ArrayList<>();
         for (Map<String, Object> x : kidsOf(id(c))) {
           if (isSlice(id(x))) {
-            out.add(x);
+            found.add(x);
           }
+        }
+        if (id(c).equals(eid + ".extension")) {
+          later = found;
+        } else {
+          out.addAll(found);
         }
       } else {
         out.add(c);
       }
     }
+    out.addAll(later);
     return out;
   }
 
@@ -186,6 +204,10 @@ final class Profile {
   }
 
   private boolean inDiff(String eid, boolean colon) {
+    return inDiff(diff, eid, colon);
+  }
+
+  private static boolean inDiff(Set<Object> diff, String eid, boolean colon) {
     for (Object d : diff) {
       String s = str(d);
       if (s.equals(eid) || s.startsWith(eid + ".") || (colon && s.startsWith(eid + ":"))) {
@@ -206,6 +228,20 @@ final class Profile {
     if (show.contains(eid)) {
       return true;
     }
+    // Key elements leave out what only systems use, even when supported or mandatory
+    if (!everything && isTechnical(e)) {
+      boolean shown = false;
+      for (Object x : show) {
+        String xs = str(x);
+        if (xs.equals(eid) || xs.startsWith(eid + ".") || xs.startsWith(eid + ":")) {
+          shown = true;
+          break;
+        }
+      }
+      if (!shown) {
+        return false;
+      }
+    }
     if ((T(e.get("mustSupport")) || msUnder.contains(eid)) && !List.of("extension", "modifierExtension").contains(last(eid, "."))) {
       return true;
     }
@@ -219,7 +255,7 @@ final class Profile {
     if (everything && !(idSegs.size() > 2 && ROOT_TECH.contains(split(idSegs.get(1), ":").get(0)))) {
       return true;
     }
-    if (noMs && inDiff(eid, true)) {
+    if (noMs && inDiff(constrained, eid, true)) {
       return true;
     }
     String root = id(els.get(0));
@@ -238,7 +274,7 @@ final class Profile {
     }
     if (!isSlice(eid) && par != null && par != els.get(0) && visible(par)) {
       for (Map<String, Object> c : children(id(par))) {
-        if (c != e && (show.contains(id(c)) || T(c.get("mustSupport")) || msUnder.contains(id(c)) || (noMs && inDiff(id(c), false)))) {
+        if (c != e && (show.contains(id(c)) || T(c.get("mustSupport")) || msUnder.contains(id(c)) || (noMs && inDiff(constrained, id(c), false)))) {
           return true;
         }
       }
@@ -576,11 +612,13 @@ final class Profile {
       }
       boolean datatype = !types.isEmpty() && (LEAF_TYPES.contains(types.get(0)) || isLower(head(types.get(0), 1))
         || List.of("HumanName", "Address").contains(types.get(0)));
-      // a sliced datatype keeps only the parts the profile supports (or, in All elements, constrains),
+      // the parts of the repetitions no slice takes are for All elements, and there are none under closed slicing
+      boolean restParts = eid.endsWith("[x]") || everything && !eq(get(or(e.get("slicing"), new LinkedHashMap<>()), "rules"), "closed");
+      // a sliced datatype keeps only the parts the profile supports, makes mandatory or (in All elements) constrains,
       // not one shown only for a supported extension listed on its own
       List<Map<String, Object>> ks = new ArrayList<>();
       for (Map<String, Object> c : children(eid)) {
-        boolean kept = supported(c) || everything && inDiff(id(c), true);
+        boolean kept = supported(c) || min1(c) || everything && inDiff(id(c), true);
         if (visible(c) && !(datatype && (isSlice(id(c)) || extOnlyMs(c) || !kept))) {
           Map<String, Object> cn = node(id(c));
           ks.add(cn);
@@ -593,6 +631,15 @@ final class Profile {
       for (Map<String, Object> k : ks) {
         partLabels.add(k.get("label"));
       }
+      if (!restParts) {
+        List<Map<String, Object>> shownKs = new ArrayList<>();
+        for (Map<String, Object> k : ks) {
+          if (show.contains(k.get("path"))) {
+            shownKs.add(k);
+          }
+        }
+        ks = shownKs;
+      }
       for (Map<String, Object> s : slices) {
         Map<String, Object> sn = node(id(s));
         // a slice named like one of the element's parts takes the element's name too, e.g. Query entity beside Query
@@ -600,12 +647,39 @@ final class Profile {
           String own = str(n.get("label"));
           sn.put("label", str(sn.get("label")) + " " + lower(head(own, 1)) + from(own, 1));
         }
+        List<Map<String, Object>> one = maps(or(sn.get("children"), new ArrayList<>()));
+        List<String> st = types(s);
+        boolean fixedOne = false;
+        if (one.size() == 1 && !T(one.get(0).get("children"))) {
+          for (Object v : list(one.get(0), "values")) {
+            if (str(v).startsWith("Fixed: ")) {
+              fixedOne = true;
+              break;
+            }
+          }
+        }
+        if (fixedOne && (st.isEmpty() || st.equals(List.of("BackboneElement")) || st.equals(List.of("Element")))) {
+          // a slice of parts whose one part shown is its fixed code is one row
+          Map<String, Object> merged = new LinkedHashMap<>();
+          for (Map.Entry<String, Object> en : one.get(0).entrySet()) {
+            if (!List.of("def", "ms", "collapsed").contains(en.getKey())) {
+              merged.put(en.getKey(), en.getValue());
+            }
+          }
+          for (String k : List.of("label", "card", "path", "desc", "def", "ms", "collapsed")) {
+            if (sn.containsKey(k)) {
+              merged.put(k, sn.get(k));
+            }
+          }
+          ks.add(merged);
+          continue;
+        }
         ks.add(sn);
         if (!T(sn.get("children"))) {
           ks.addAll(leafExtensions(id(s), false));
         }
       }
-      if (datatype) {
+      if (datatype && restParts) {
         ks.addAll(leafExtensions(eid, true));
       }
       n.put("children", ks);
@@ -625,18 +699,33 @@ final class Profile {
         }
       }
       for (Map<String, Object> c : children(eid)) {
-        if (!prohibited(c) && !isTech(c) && !isSlice(id(c)) && !hide.contains(id(c))) {
+        if (!prohibited(c) && !isTech(c) && !isSlice(id(c)) && !hide.contains(id(c)) && (everything || !isTechnical(c))) {
           plainKids.add(c);
         }
       }
       if (ks.isEmpty()) {
+        // an element shown without visible parts: show what it must contain, or else everything it can;
+        // a Bundle entry shown for its technical full URL alone shows the resource it holds
+        boolean tech = false;
+        if (!everything) {
+          for (Map<String, Object> c : children(eid)) {
+            if (isTechnical(c) && (T(c.get("mustSupport")) || msUnder.contains(id(c)) || min1(c))) {
+              tech = true;
+              break;
+            }
+          }
+        }
         for (Map<String, Object> c : plainKids) {
           if (min1(c)) {
             ks.add(c);
           }
         }
         if (ks.isEmpty()) {
-          ks = plainKids;
+          for (Map<String, Object> c : plainKids) {
+            if (!tech || eq(c.get("path"), "Bundle.entry.resource")) {
+              ks.add(c);
+            }
+          }
         }
       }
       List<Map<String, Object>> built = new ArrayList<>();
@@ -1048,7 +1137,7 @@ final class Profile {
       return true;
     }
     if (noMs) {
-      for (Object d : diff) {
+      for (Object d : constrained) {
         if (str(d).startsWith(eid + ".") || str(d).startsWith(eid + ":")) {
           return true;
         }
@@ -1059,7 +1148,7 @@ final class Profile {
 
   /** A part the profile marks itself: Must Support (or holding such parts), configured to show, or constrained by a profile without Must Support. */
   boolean supported(Map<String, Object> c) {
-    return T(c.get("mustSupport")) || show.contains(id(c)) || partsSupported(id(c)) || noMs && diff.contains(id(c));
+    return T(c.get("mustSupport")) || show.contains(id(c)) || partsSupported(id(c)) || noMs && constrained.contains(id(c));
   }
 
   /** What a sliced element drawn as a group says of the values no slice takes: its binding and reference targets. */
@@ -1545,6 +1634,9 @@ final class Profile {
     Map<String, Object> n = dict("label", label, "type", typ, "card", str(get(e, "min", 0L)) + ".." + str(get(e, "max", "*")), "path", eid, "desc", desc);
     if (T(e.get("mustSupport"))) {
       n.put("ms", true);
+    }
+    if (everything && isTechnical(e)) {
+      n.put("tech", true);
     }
     Object system = fixedValue(byId.get(eid + ".system"));
     if (!(system instanceof String) && fixedValue(e) instanceof Map) {
@@ -3832,6 +3924,36 @@ final class Profile {
       Object want = fixedValue(el);
       // fixed on an ancestor, or on the slices of a sliced element on the way (code.coding:loinc.code)
       List<Object> wants = want != null ? listOf(want) : cut == segs.size() ? discWants(sliceId, rel.isEmpty() ? List.of() : split(rel, ".")) : new ArrayList<>();
+      if (segs.size() >= 2 && segs.subList(segs.size() - 2, segs.size()).equals(List.of("meta", "profile")) && cut == segs.size()) {
+        // the profile the resource claims, any version, against the fixed one or else the slice's type profile
+        String base = rstrip(rel.length() > 12 ? rel.substring(0, rel.length() - 12) : "", ".");
+        Map<String, Object> owner = or(!base.isEmpty() ? byId.get(sliceId + "." + base) : e, new LinkedHashMap<>());
+        Set<String> urls = new LinkedHashSet<>();
+        for (Object w : wants) {
+          if (w instanceof String) {
+            urls.add(split((String) w, "|").get(0));
+          }
+        }
+        if (urls.isEmpty()) {
+          for (Object t : list(owner, "type")) {
+            for (Object u : asListOf(get(t, "profile"))) {
+              urls.add(split(str(u), "|").get(0));
+            }
+          }
+        }
+        if (!urls.isEmpty()) {
+          boolean claimed = false;
+          for (Object g : got) {
+            if (g instanceof String && urls.contains(split((String) g, "|").get(0))) {
+              claimed = true;
+            }
+          }
+          if (!claimed) {
+            return false;
+          }
+          continue;
+        }
+      }
       if (wants.isEmpty()) {
         String vs = split(str(get(or(get(el, "binding"), new LinkedHashMap<>()), "valueSet", "")), "|").get(0);
         if (el != null && (got.isEmpty() && num(el, "min", 0) == 0 || vs.isEmpty())) {
@@ -4048,6 +4170,11 @@ final class Profile {
       }
     }
     List<Map<String, Object>> kinds = maps(el, "type");
+    if (!kinds.isEmpty() && !segs.contains("resolve()") && kinds.stream().allMatch(t -> eq(t.get("code"), "Reference"))) {
+      // a type or profile asked of a Reference is asked of what it points to
+      segs = new ArrayList<>(segs);
+      segs.add("resolve()");
+    }
     List<String> urls = new ArrayList<>();
     Set<Object> types = new LinkedHashSet<>();
     if (segs.contains("resolve()")) {
@@ -4189,6 +4316,29 @@ final class Profile {
         }
       }
       got = nx;
+    }
+    List<String> sg = sk.segs();
+    if (!sg.isEmpty() && sg.get(sg.size() - 1).equals("resolve()") && got.isEmpty()) {
+      // a record outside the package: take it by the type its reference names, when no other slice could hold that type
+      Set<Object> named = new HashSet<>();
+      for (Object p : parents) {
+        if (p instanceof Map) {
+          String text = get(p, "type") instanceof String ? (String) get(p, "type") : str(or(get(p, "reference"), ""));
+          Matcher m = re("(?:^|/)([A-Z][A-Za-z]+)/[^/]+$").matcher(text);
+          if (m.find()) {
+            named.add(m.group(1));
+          }
+        }
+      }
+      if (!named.stream().anyMatch(sk.types()::contains)) {
+        return false;
+      }
+      for (Map<String, Object> c : kids.getOrDefault(parentId(sliceId), List.of())) {
+        if (isSlice(id(c)) && !id(c).equals(sliceId) && named.stream().anyMatch(sliceKinds(id(c), d).types()::contains)) {
+          return false;
+        }
+      }
+      return true;
     }
     List<Map<String, Object>> res = new ArrayList<>();
     for (Object g : got) {
