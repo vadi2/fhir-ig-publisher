@@ -45,7 +45,7 @@ final class Build {
   final Map<Object, Integer> completeCache = new HashMap<>();
   final Map<Object, Set<Object>> langCache = new HashMap<>();
   final Map<Object, Object> reqfixedCache = new HashMap<>();
-  final Map<K, String> describeCache = new HashMap<>();
+  final Map<K, Object[]> describeCache = new HashMap<>();
   final Map<List<String>, Set<String>> genericCache = new HashMap<>();
   final Map<Id, Object> copies = new HashMap<>();
   private final Set<Id> describing = new LinkedHashSet<>();
@@ -783,7 +783,7 @@ final class Build {
         }
       }
       for (String prof : unique) {
-        claims.computeIfAbsent(prof, k -> new ArrayList<>()).add(new Object[] {size, ref, fields(x), entry ? x : null});
+        claims.computeIfAbsent(prof, k -> new ArrayList<>()).add(new Object[] {size, ref, fields(xs.length > 3 ? xs[3] : x), entry ? x : null});
       }
     }
   }
@@ -818,7 +818,8 @@ final class Build {
         }
       }
       for (Path f : glob(out, "*-*.json")) {
-        if (CONFORMANCE.contains(split(f.getFileName().toString(), "-").get(0))) {
+        String kind = split(f.getFileName().toString(), "-").get(0);
+        if (List.of("package", "expansions", "qa").contains(kind)) {
           continue;
         }
         Object ro;
@@ -831,7 +832,8 @@ final class Build {
           continue;
         }
         Map<String, Object> r = M(ro);
-        for (Map<String, Object> c : allCodings(r)) {
+        // conformance resources only claim profiles; their codings are not example data
+        for (Map<String, Object> c : CONFORMANCE.contains(kind) ? List.<Map<String, Object>>of() : allCodings(r)) {
           if (T(c.get("display"))) {
             seen.putIfAbsent(new K(c.get("system"), c.get("code")), c.get("display"));
           }
@@ -881,6 +883,21 @@ final class Build {
           }
           fullPage.put(new Id(full), stem(f));
         }
+        // a contained resource claiming a profile reads its #refs and language from its container
+        for (Object[] h : new ArrayList<>(found)) {
+          Map<String, Object> holder = M(h[0]);
+          for (Object c : asListOf(holder.get("contained"))) {
+            if (c instanceof Map && get(c, "id") instanceof String && T(get(get(c, "meta", new LinkedHashMap<>()), "profile"))) {
+              Map<String, Object> x = new LinkedHashMap<>(M(c));
+              x.put("contained", holder.get("contained"));
+              x.put("language", or(get(c, "language"), holder.get("language")));
+              copies.put(new Id(x), holder);
+              String ref = h[2] + "#" + get(c, "id");
+              bundlePage.putIfAbsent(ref, stem(f));
+              found.add(new Object[] {x, (long) jsonDumpsLen(c), ref, c});
+            }
+          }
+        }
         claim(found.subList(0, 1), false, declared);
         bundledFound.addAll(found.subList(1, found.size()));
       }
@@ -923,7 +940,25 @@ final class Build {
     return out;
   }
 
+  /** What a reference points to, for readers: a summary of the resource, else its type in plain words, else ''. */
   String describe(String ref, Object within) {
+    Object[] st = summaryOf(ref, within);
+    if (T(st[1])) {
+      return (String) st[1];
+    }
+    // Type/id, with any version, operation ($accept) or query after it, or a search (Type?...)
+    Matcher m = re("(?:^|/)([A-Z][A-Za-z]+)(?:/[^/?#$]+(?:/_history/[^/?]+)?(?:/\\$[\\w-]+)?(?:\\?.*)?|\\?.*)$").matcher(ref);
+    boolean hit = m.find();
+    Object rtype = st[0] instanceof Map ? get(st[0], "resourceType") : hit && isResource(m.group(1)) ? m.group(1) : null;
+    return rtype instanceof String ? humanize((String) rtype) : "";
+  }
+
+  boolean isResource(String name) {
+    return eq(get(or(sdByUrl("http://hl7.org/fhir/StructureDefinition/" + name), new LinkedHashMap<>()), "kind"), "resource");
+  }
+
+  /** (resource, summary) of a reference: "#id" refers to a resource contained in `within`; either may be None. */
+  Object[] summaryOf(String ref, Object within) {
     if (ref.startsWith("#")) {
       Map<String, Object> r = null;
       for (Object c : asListOf(get(or(within, new LinkedHashMap<>()), "contained"))) {
@@ -933,28 +968,24 @@ final class Build {
         }
       }
       if (r == null || describing.contains(new Id(r))) {
-        return ref;
+        return new Object[] {r, null};
       }
       describing.add(new Id(r));
       try {
-        String s = summarize(r, within);
-        return T(s) ? s : ref;
+        return new Object[] {r, summarize(r, within)};
       } finally {
         describing.remove(new Id(r));
       }
     }
-    K key = new K(ref, new Id(bundleFor(within)));
+    K key = new K("summary", ref, new Id(bundleFor(within)));
     if (describeCache.containsKey(key)) {
       return describeCache.get(key);
     }
-    describeCache.put(key, ref);
+    describeCache.put(key, new Object[] {null, null});
     Map<String, Object> r = ref.contains("/") || ref.startsWith("urn:") ? findInstance(ref, within) : null;
-    String text = T(r) ? summarize(r, null) : null;
-    if (!T(text)) {
-      text = T(r) && ref.startsWith("urn:") ? refOf(r) : ref;
-    }
-    describeCache.put(key, text);
-    return text;
+    Object[] v = new Object[] {r, T(r) ? summarize(r, null) : null};
+    describeCache.put(key, v);
+    return v;
   }
 
   private String part(Object v, Map<Object, Object> codes, Object container) {
@@ -965,17 +996,20 @@ final class Build {
     if (!vs.isEmpty() && vs.stream().allMatch(x -> x instanceof String)) {
       // a canonical names what it points to; a text or code is said as is
       String local = canonical(vs.get(0));
-      String text = local != null ? describe(local, null) : ((String) vs.get(0)).contains("://") ? "" : clip(fmt(v, codes));
-      return local != null && !partition(text, ": ")[2].isEmpty() ? partition(text, ": ")[2] : text;
+      return local != null ? str(or(summaryOf(local, null)[1], "")) : ((String) vs.get(0)).contains("://") ? "" : clip(fmt(v, codes));
     }
     Object ref = v instanceof Map ? get(v, "reference") : null;
     ref = ref instanceof Map ? get(ref, "reference") : ref;
     if (ref instanceof String) {
       Object inner = get(v, "reference") instanceof Map ? get(v, "reference") : v;
-      String text = get(inner, "display") instanceof String ? (String) get(inner, "display") : describe((String) ref, container);
       // a reference to nothing in the guide says nothing about this resource
-      String after = partition(text, ": ")[2];
-      return text.equals(ref) ? "" : !after.isEmpty() ? after : text;
+      return get(inner, "display") instanceof String ? (String) get(inner, "display") : str(or(summaryOf((String) ref, container)[1], ""));
+    }
+    // a code without a display or text says nothing to a reader
+    List<Map<String, Object>> cs = codingsIn(v);
+    if (!cs.isEmpty() && asListOf(v).stream().noneMatch(x -> x instanceof Map && get(x, "text") instanceof String)
+      && cs.stream().noneMatch(c -> T(c.get("display")) || T(codes.get(c.get("code"))))) {
+      return "";
     }
     return fmt(v, codes);
   }
@@ -1052,21 +1086,33 @@ final class Build {
     if (T(title)) {
       return str(title);
     }
+    if (eq(r.get("resourceType"), "Binary")) {
+      String a = attachmentText(r);
+      return T(a) ? a : null;
+    }
     List<String> keys = new ArrayList<>();
     if (List.of("DeviceUseStatement", "DeviceUsage", "DeviceDispense", "DeviceAssociation").contains(r.get("resourceType"))) {
       keys.add("device");
     }
     keys.addAll(DESCRIBE_KEYS.subList(0, WHAT_KEYS));
-    if (T(what(r, keys, codes, container))) {
-      return str(r.get("resourceType")) + ": " + what(r, keys, codes, container);
+    String w = what(r, keys, codes, container);
+    if (T(w)) {
+      return w;
     }
-    if (T(r.get("identifier"))) {
-      Object ident = asListOf(r.get("identifier")).get(0);
-      return strip(str(r.get("resourceType")) + " " + (ident instanceof Map ? str(get(ident, "value", "")) : ""));
+    String kind = r.get("resourceType") instanceof String ? humanize((String) r.get("resourceType")) : "";
+    for (Object x : asListOf(r.get("identifier"))) {
+      if (x instanceof Map && get(x, "value") instanceof String && match("urn:|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-|[0-9a-fA-F]{32,}$", (String) get(x, "value")) == null) {
+        if (T(get(x, "value"))) {
+          return strip(kind + " " + get(x, "value"));
+        }
+        break;
+      }
     }
+    // described by who it is about or who holds it, so say what it is too
     List<String> rest = DESCRIBE_KEYS.subList(WHAT_KEYS, DESCRIBE_KEYS.size());
-    if (T(what(r, rest, codes, container))) {
-      return str(r.get("resourceType")) + ": " + what(r, rest, codes, container);
+    w = what(r, rest, codes, container);
+    if (T(w)) {
+      return T(kind) ? kind + " (" + w + ")" : w;
     }
     return null;
   }

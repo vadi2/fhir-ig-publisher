@@ -709,19 +709,27 @@ final class Profile {
       n.put("ex", whole);
     } else if (T(n.get("children"))) {
       List<Object> reps = T(example) && eid.contains(".") ? resolve(listOf(example), pathSegs(eid), root(eid)) : new ArrayList<>();
-      Set<Id> drop = new HashSet<>();
-      if (slices.isEmpty()) {
-        for (Object r : Py.tail(reps, 1)) {
-          if (r != reps.get(0)) {
-            drop.add(new Id(r));
+      Map<String, Object> full = example;
+      Set<String> wasUsed = used;
+      List<Object> fill = new ArrayList<>();
+      List<Object> parts = new ArrayList<>();
+      String sep = SEP;
+      for (Object r : slices.isEmpty() && reps.size() > 1 ? Py.head(reps, MAX_VALUES) : List.of()) {
+        Set<Id> drop = new HashSet<>();
+        for (Object x : reps) {
+          if (x != r) {
+            drop.add(new Id(x));
           }
         }
-      }
-      Map<String, Object> one = !drop.isEmpty() ? M(prune(example, drop)) : null;
-      List<Object> parts;
-      if (T(one) && resolve(listOf(one), pathSegs(eid), root(eid)).size() < reps.size()) {
-        Map<String, Object> full = example;
-        Set<String> wasUsed = used;
+        Object oneO = prune(full, drop);
+        if (oneO == full || resolve(listOf(oneO), pathSegs(eid), root(eid)).size() >= reps.size()) {
+          fill = new ArrayList<>();
+          parts = new ArrayList<>();
+          break;
+        }
+        Map<String, Object> one = M(oneO);
+        // each repetition on its own, so values of different ones are not combined
+        // parts are placed again, so forget they were (leaf extensions skip placed ids)
         example = one;
         used = new LinkedHashSet<>();
         for (String u : wasUsed) {
@@ -730,24 +738,26 @@ final class Profile {
           }
         }
         b.copies.put(new Id(one), full);
-        Map<String, Object> oneNode = node(eid);
-        b.copies.remove(new Id(example));
-        example = full;
-        used = wasUsed;
-        Map<Object, Object> firsts = new HashMap<>();
-        walkLeaves(oneNode, c -> {
-          if (!firsts.containsKey(c.get("path"))) {
-            firsts.put(c.get("path"), formValues(c));
-          }
-        });
-        walkLeaves(n, c -> {
-          if (firsts.containsKey(c.get("path")) && !eq(firsts.get(c.get("path")), formValues(c))) {
-            c.put("fx", firsts.get(c.get("path")));
-          }
-        });
-        parts = T(oneNode.get("ex")) ? listOf(oneNode.get("ex")) : new ArrayList<>();
+        Map<String, Object> repNode;
+        try {
+          repNode = node(eid);
+        } finally {
+          b.copies.remove(new Id(one));
+          example = full;
+          used = wasUsed;
+        }
+        fill.add(repValues(repNode));
+        if (T(repNode.get("ex"))) {
+          parts.add(repNode.get("ex"));
+        }
+      }
+      if (!fill.isEmpty()) {
+        // the form fills the group once for each repetition
+        n.put("fill", fill);
+        walkLeaves(n, c -> c.remove("fx"));
       } else {
         parts = new ArrayList<>();
+        sep = ", ";
         Set<String> seen = new HashSet<>();
         List<Map<String, Object>> ks = new ArrayList<>();
         for (Map<String, Object> c : maps(n.get("children"))) {
@@ -766,8 +776,17 @@ final class Profile {
         }
         for (Map<String, Object> c : ks) {
           Object first = ((List<Object>) or(c.get("exs"), listOf(c.get("ex")))).get(0);
-          if (T(first) && eq(c.get("type"), "bool")) {
-            String baseSeg = split(last(str(c.get("path")), "."), ":").get(0);
+          // the address of a record, such as a Bundle entry's full URL, says nothing about it
+          Matcher address = re("https?://\\S+/([A-Z][A-Za-z]+)/[A-Za-z0-9.-]{1,64}").matcher(T(first) ? str(first) : "");
+          boolean isAddress = address.matches();
+          List<String> ts = types(byIdOr(str(get(c, "path", ""))));
+          if (T(first) && !ts.isEmpty() && List.of("uri", "url").containsAll(ts)
+            && (str(first).startsWith("urn:uuid:") || str(first).startsWith("urn:oid:") || isAddress && b.isResource(address.group(1)))) {
+            continue;
+          }
+          String baseSeg = split(rpartition(str(get(c, "path", "")), ".")[2], ":").get(0);
+          // a yes / no, also as the value of a choice that holds other types
+          if (T(first) && (eq(c.get("type"), "bool") || baseSeg.endsWith("[x]") && List.of("true", "false").contains(first))) {
             first = str(List.of("extension", "modifierExtension").contains(baseSeg) ? c.get("label") : humanize(baseSeg)) + ": " + str(first);
           }
           if (T(first)) {
@@ -790,6 +809,7 @@ final class Profile {
         }
         if (parts.isEmpty() && (!slices.isEmpty() || slicedKids) && !(eid.endsWith("[x]") && !listed.contains(exampleType(eid)))) {
           parts = new ArrayList<>(exampleValues(eid));
+          sep = SEP;
         }
       }
       if (!parts.isEmpty()) {
@@ -797,7 +817,7 @@ final class Profile {
         for (Object x : parts) {
           ps.add(str(x));
         }
-        n.put("ex", listing(ps));
+        n.put("ex", listing(ps, sep));
       } else {
         n.remove("ex");
       }
@@ -3384,12 +3404,20 @@ final class Profile {
   }
 
   List<String> exampleValues(String eid) {
-    return exampleValues(eid, null, List.of(), false);
+    return exampleValues(eid, null, List.of(), false, null);
   }
 
-  private static final String REF_RX = "(?<![\\w/.:#-])(?:(?:[A-Z][A-Za-z]+/|#)[A-Za-z0-9.-]{1,64}(?:/_history/[A-Za-z0-9.-]{1,64})?|urn:uuid:[0-9a-fA-F-]{36})(?![\\w/.-])";
-
   List<String> exampleValues(String eid, Map<Object, Object> codesIn, List<Object> systems, boolean first) {
+    return exampleValues(eid, codesIn, systems, first, null);
+  }
+
+  private static final String REF_RX = "(?<![\\w/.:#=?&-])(?:(?:[A-Z][A-Za-z]+/|#)[A-Za-z0-9.-]{1,64}(?:/_history/[A-Za-z0-9.-]{1,64})?|urn:uuid:[0-9a-fA-F-]{36})(?![\\w/.-])";
+
+  /**
+   * The example's values at eid, as written. With an opts map, a coded value whose code the form lists
+   * under another name maps to that name there, so the form selects the listed option.
+   */
+  List<String> exampleValues(String eid, Map<Object, Object> codesIn, List<Object> systems, boolean first, Map<String, Object> opts) {
     if (!T(example)) {
       return new ArrayList<>();
     }
@@ -3480,8 +3508,11 @@ final class Profile {
       }
     }
     List<String> out = new ArrayList<>();
+    Set<K> keys = new HashSet<>();
     List<String> types = types(byIdOr(eid));
     boolean literal = rpartition(eid, ".")[2].equals("url") || !types.isEmpty() && Set.of("uri", "url").containsAll(types);
+    // an identifier's value is the data itself, even when it reads like a link
+    boolean ident = types.contains("Identifier") || types(byIdOr(rpartition(eid, ".")[0])).contains("Identifier");
     for (Object v : vals) {
       if (v instanceof Map && has(v, "url") && (choice(M(v), "value") instanceof String || get(v, "valueReference") instanceof Map)) {
         v = choice(M(v), "value");
@@ -3506,32 +3537,89 @@ final class Profile {
         }
         s = b.summarize(res, inside ? example : null);
         if (!T(s)) {
-          s = fmt(res);
+          s = humanize(str(res.get("resourceType")));
         }
-      } else if (v instanceof String && types.equals(List.of("base64Binary"))) {
-        long size = (long) len((String) v) * 3 / 4;
-        s = size < 1024 ? size + " bytes of data" : (long) Math.rint(size / 1024.0) + " kB of data";
+      } else if (v instanceof String && (types.equals(List.of("base64Binary"))
+          || len((String) v) >= 100 && fullmatch("[A-Za-z0-9+/]+={0,2}", (String) v))) {
+        s = dataSize((long) len((String) v) * 3 / 4) + " of data";
       } else if (v instanceof String && literal) {
         s = (String) v;
       } else if (!rpartition(eid, ".")[2].equals("url") && T(canon = b.canonical(v))) {
         s = b.describe(canon, null);
       } else if (v instanceof Map && get(v, "reference") instanceof String && !T(get(v, "display"))) {
-        s = b.describe((String) get(v, "reference"), example);
+        s = or(b.describe((String) get(v, "reference"), example), targetKind(eid, M(v)));
       } else if (v instanceof Map && get(v, "reference") instanceof Map && !T(get(get(v, "reference"), "display")) && has(get(v, "reference"), "reference")) {
-        s = b.describe(str(get(get(v, "reference"), "reference")), example);
+        s = or(b.describe(str(get(get(v, "reference"), "reference")), example), targetKind(eid, getm(v, "reference")));
         if (T(get(v, "concept"))) {
-          s = fmt(get(v, "concept"), codes) + " (" + s + ")";
+          s = T(s) ? fmt(get(v, "concept"), codes) + " (" + s + ")" : fmt(get(v, "concept"), codes);
         }
+      } else if (ident) {
+        s = fmt(v, codes);
       } else {
+        // references inside a value, but not the ones a search query names (author=Practitioner/1)
         String f = fmt(v, codes);
-        s = f == null ? null : sub(REF_RX, m -> b.describe(m.group(0), example), f);
+        s = f == null ? null : sub(REF_RX, m -> {
+          String d = b.describe(m.group(0), example);
+          return T(d) ? d : m.group(0).startsWith("#") || m.group(0).startsWith("urn:") ? "" : m.group(0);
+        }, f);
+        // a reference that resolved to nothing leaves no empty item behind
+        s = s == null ? null : sub("^(?:, )+|(?:, )+$", "", sub(", (?:, )+", ", ", s));
       }
       s = s == null ? null : clip(s);
-      if (T(s) && !out.contains(s)) {
+      // different records that read the same stay apart, as a form holds one link for each; so do links to one record that read differently
+      Object ref = null;
+      if (v instanceof Map) {
+        Object r = get(v, "reference");
+        ref = r instanceof String ? r : get(or(r, new LinkedHashMap<>()), "reference");
+      }
+      K dedupe = new K(res != null ? new K("record", new Id(res)) : ref instanceof String ? new K("ref", ref) : null, s);
+      if (T(s) && keys.add(dedupe)) {
         out.add(s);
+      }
+      Map<String, Object> concept = conceptOf(v);
+      Object opt = null;
+      if (concept != null) {
+        for (Object c : list(concept, "coding")) {
+          Object d = listed(c, given, systems);
+          if (T(d)) {
+            opt = d;
+            break;
+          }
+        }
+      }
+      if (T(s) && opts != null && T(opt) && !eq(opt, s)) {
+        opts.put(s, opt);
       }
     }
     return out;
+  }
+
+  /** The name the value set lists a coding under, when the coding is from that value set. */
+  private static Object listed(Object c, Map<Object, Object> given, List<Object> systems) {
+    if (!(c instanceof Map) || T(systems) && T(get(c, "system")) && !systems.contains(get(c, "system"))) {
+      return null;
+    }
+    Object d = given.get(get(c, "code"));
+    return d instanceof String ? d : null;
+  }
+
+  /** The resource type a reference points to, in plain words: its own type, else the element's only target type. */
+  String targetKind(String eid, Map<String, Object> ref) {
+    String t = ref.get("type") instanceof String ? (String) ref.get("type") : null;
+    if (!T(t)) {
+      Set<Object> kinds = new LinkedHashSet<>();
+      for (Object x : list(byIdOr(eid), "type")) {
+        for (Object u : list(x, "targetProfile")) {
+          Object sdt = get(or(b.sdByUrl(str(u)), new LinkedHashMap<>()), "type");
+          kinds.add(T(sdt) ? sdt : split(str(u), "|").get(0));
+        }
+      }
+      t = kinds.size() == 1 ? str(kinds.iterator().next()) : null;
+    }
+    if (T(t)) {
+      t = rpartition(rstrip(t, "/"), "/")[2];
+    }
+    return T(t) && !t.equals("Resource") ? humanize(t) : "";
   }
 
   /** Keep a leaf's first-repetition form values only when each repeating parent shows as a group above it. */

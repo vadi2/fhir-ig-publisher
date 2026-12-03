@@ -254,7 +254,7 @@ final class Fhir {
     "canonical", "web address", "uri", "web address", "url", "web address", "Identifier", "identifier", "id", "identifier",
     "oid", "identifier", "uuid", "identifier", "Attachment", "attachment", "base64Binary", "attachment", "Annotation", "note",
     "Timing", "schedule", "Signature", "signature", "HumanName", "name", "Address", "address", "ContactPoint", "contact details",
-    "Money", "money", "SampledData", "measurement series", "Dosage", "dosage");
+    "Money", "money", "SampledData", "measurement series", "Dosage", "dosage", "Expression", "expression");
 
   /** 'date and time or period' for the datatypes an element allows; an open choice of every datatype is 'any type'. */
   static String typeText(List<String> types) {
@@ -1718,7 +1718,8 @@ final class Fhir {
         return slice(sv, 0, 5);
       }
       if (sv.startsWith("<div")) {
-        return clip(strip(sub("\\s+", " ", unescape(sub("<[^>]+>", " ", sv)))));
+        String text = strip(sub("\\s+", " ", unescape(sub("<[^>]+>", " ", sv))));
+        return text.startsWith("Generated Narrative") ? "" : clip(text);
       }
       return T(codes.get(sv)) ? s(codes.get(sv)) : sv;
     }
@@ -1794,9 +1795,14 @@ final class Fhir {
       return joinTruthy(", ", List.of(n != 0 ? n + " samples" : "samples", !step.isEmpty() ? "every " + step : "",
         num(get(m, "dimensions", 1L)) > 1 ? str(m.get("dimensions")) + " channels" : ""));
     }
+    if (m.get("language") instanceof String && (m.containsKey("expression") || m.containsKey("reference"))
+      && Set.of("id", "extension", "description", "name", "language", "expression", "reference").containsAll(m.keySet())) {
+      // an Expression: what it is for, else the expression itself, not its language
+      return s(or(langText(m, "description"), m.get("expression"), m.get("name"), m.get("reference"), ""));
+    }
     if (m.containsKey("contentType") || m.containsKey("data") || (m.containsKey("url") && (m.containsKey("title")
       || Set.of("url", "size", "hash", "creation", "language", "height", "width", "frames", "duration", "pages").containsAll(m.keySet())))) {
-      return s(or(m.get("title"), m.get("url"), get(m, "contentType", "")));
+      return T(m.get("title")) ? s(m.get("title")) : attachmentText(m);
     }
     if (m.containsKey("telecom") && (m.containsKey("name") || m.containsKey("purpose") || m.containsKey("organization"))) {
       return joinTruthy(", ", Arrays.asList(or(fmt(m.get("name"), codes), fmt(m.get("purpose"), codes)), fmt(m.get("telecom"), codes)));
@@ -1811,8 +1817,8 @@ final class Fhir {
       }
     }
     if (m.get("text") instanceof String && Set.of("text", "time", "authorReference", "authorString").containsAll(keys) && m.size() > 1) {
-      // an Annotation: the note first, then who wrote it and when
-      return joinTruthy(", ", Arrays.asList(s(langText(m, "text")), fmt(choice(m, "author"), codes), fmt(m.get("time"))));
+      // an Annotation: the note alone, as who wrote it and when are not part of what was written
+      return s(langText(m, "text"));
     }
     boolean asNeeded = false;
     for (String k : m.keySet()) {
@@ -1906,7 +1912,8 @@ final class Fhir {
       return joinTruthyObj(", ", parts);
     }
     if (m.containsKey("div")) {
-      return fmt(m.get("div"));
+      // a narrative the publisher generated only repeats the record's own data (fmt drops it); an authored one, as in a section, is content
+      return eq(m.get("status"), "empty") ? "" : fmt(m.get("div"));
     }
     if (m.get("resourceType") instanceof String) {
       return m.get("id") instanceof String ? m.get("resourceType") + "/" + m.get("id") : (String) m.get("resourceType");
@@ -1959,13 +1966,113 @@ final class Fhir {
     return clip(joinTruthy(", ", parts));
   }
 
+  /** base64.b64decode(data, validate=False): characters outside the alphabet dropped; null where Python raises. */
+  static byte[] b64decode(String data) {
+    StringBuilder b = new StringBuilder();
+    for (char c : data.toCharArray()) {
+      if (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=') {
+        b.append(c);
+      }
+    }
+    try {
+      return java.util.Base64.getDecoder().decode(b.toString());
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
+  /** The text of an attachment holding text, else where it is, else its content type and size. */
+  static String attachmentText(Map<String, Object> v) {
+    String data = v.get("data") instanceof String ? (String) v.get("data") : "";
+    String kind = v.get("contentType") instanceof String ? (String) v.get("contentType") : "";
+    if (!data.isEmpty() && match("text/|application/(?:[\\w.+-]*[+/])?(?:json|xml|markdown)\\b", kind) != null) {
+      byte[] raw = b64decode(data);
+      String text = "";
+      if (raw != null) {
+        try {
+          text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(raw)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+          text = "";
+        }
+      }
+      if (!strip(text).isEmpty()) {
+        return clip(strip(sub("\\s+", " ", text)));
+      }
+    }
+    if (v.get("url") instanceof String && !((String) v.get("url")).startsWith("urn:")) {
+      return (String) v.get("url");
+    }
+    long size = v.get("size") instanceof Long || v.get("size") instanceof Boolean ? (long) num(v.get("size")) : (long) len(data) * 3 / 4;
+    return !kind.isEmpty() && size != 0 ? kind + " (" + dataSize(size) + ")" : kind;
+  }
+
+  static String dataSize(long n) {
+    return n < 1024 ? n + " bytes" : (long) Math.rint(n / 1024.0) + " kB";
+  }
+
   static String clip(String text) {
     return len(text) <= 200 ? text : rpartitionHead(slice(text, 0, 200)) + " ...";
   }
 
-  /** Example values for the data table, saying when there are more than it lists. */
+  /** Example values for the data table, saying when there are more than it lists; repetitions are set apart more than the parts of one. */
   static String listing(List<String> vals) {
-    return vals.size() <= 5 ? String.join(", ", vals) : String.join(", ", vals.subList(0, 4)) + ", ...";
+    return listing(vals, SEP);
+  }
+
+  static String listing(List<String> vals, String sep) {
+    return vals.size() <= 5 ? String.join(sep, vals) : String.join(sep, vals.subList(0, 4)) + sep + "...";
+  }
+
+  /** o without the list items whose ids are in drop, sharing what is left unchanged. */
+  static Object prune(Object o, Set<Id> drop) {
+    if (o instanceof Map) {
+      Map<String, Object> m = M(o);
+      Map<String, Object> out = new LinkedHashMap<>();
+      boolean same = true;
+      for (Map.Entry<String, Object> en : m.entrySet()) {
+        Object v = prune(en.getValue(), drop);
+        same &= v == en.getValue();
+        out.put(en.getKey(), v);
+      }
+      return same ? o : out;
+    }
+    if (o instanceof List) {
+      List<Object> l = L(o);
+      List<Object> out = new ArrayList<>();
+      for (Object v : l) {
+        if (!drop.contains(new Id(v))) {
+          out.add(prune(v, drop));
+        }
+      }
+      boolean same = out.size() == l.size();
+      for (int i = 0; same && i < out.size(); i++) {
+        same = out.get(i) == l.get(i);
+      }
+      return same ? o : out;
+    }
+    return o;
+  }
+
+  /** What the form fills in for one repetition of a group: the values of each part, and the repetitions of a repeating group inside it. */
+  static Map<String, Object> repValues(Map<String, Object> n) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    repValues(n, out);
+    return out;
+  }
+
+  private static void repValues(Map<String, Object> c, Map<String, Object> out) {
+    for (Map<String, Object> x : maps(c, "children")) {
+      if (T(x.get("children"))) {
+        if (T(x.get("fill")) && T(x.get("path"))) {
+          out.putIfAbsent(str(x.get("path")), x.get("fill"));
+        } else {
+          repValues(x, out);
+        }
+      } else if (T(x.get("path")) && T(formValues(x))) {
+        out.putIfAbsent(str(x.get("path")), formValues(x));
+      }
+    }
   }
 
   /** How many different fields an example fills, leaving out narrative. */
@@ -1991,15 +2098,42 @@ final class Fhir {
     }
   }
 
-  /** A discriminator path's segments, keeping extension('url') and ofType(X) whole and dropping $this. */
+  /**
+   * A discriminator path's segments, keeping extension('url') and ofType(X) whole and dropping $this;
+   * target.reference.resolve() (STU3) resolves the Reference itself, as target.resolve() does.
+   */
   static List<String> discPath(String path) {
-    List<String> out = new ArrayList<>();
+    List<String> segs = new ArrayList<>();
     for (String x : findall("(?:[^.(]|\\([^)]*\\))+", path)) {
       if (!x.equals("$this")) {
-        out.add(x);
+        segs.add(x);
+      }
+    }
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < segs.size(); i++) {
+      if (!(segs.get(i).equals("reference") && i + 1 < segs.size() && segs.get(i + 1).equals("resolve()"))) {
+        out.add(segs.get(i));
       }
     }
     return out;
+  }
+
+  /** The CodeableConcept a value is: itself, a CodeableReference's concept or an extension's value. */
+  static Map<String, Object> conceptOf(Object v) {
+    if (v instanceof Map && M(v).containsKey("url")) {
+      v = get(v, "valueCodeableConcept");
+    } else if (v instanceof Map && get(v, "concept") instanceof Map && !T(get(v, "reference"))) {
+      v = get(v, "concept");
+    }
+    if (v instanceof Map && get(v, "coding") instanceof List) {
+      for (String k : M(v).keySet()) {
+        if (!k.startsWith("_") && !Set.of("coding", "text", "id", "extension").contains(k)) {
+          return null;
+        }
+      }
+      return M(v);
+    }
+    return null;
   }
 
   /** The values at one discriminator segment: a child, the extensions with a url, or the value itself for ofType(). */
