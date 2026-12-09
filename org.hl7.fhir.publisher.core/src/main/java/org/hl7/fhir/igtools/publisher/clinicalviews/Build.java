@@ -49,6 +49,8 @@ final class Build {
   final Map<K, Object[]> describeCache = new HashMap<>();
   final Map<List<String>, Set<String>> genericCache = new HashMap<>();
   final Map<Id, Object> copies = new HashMap<>();
+  // every option of a value set too long to list in the page, by the name of the file the form loads them from; shared by a guide's languages
+  Map<String, List<String>> codeLists = new HashMap<>();
   private final Set<Id> describing = new LinkedHashSet<>();
 
   final Map<String, Object> ig;

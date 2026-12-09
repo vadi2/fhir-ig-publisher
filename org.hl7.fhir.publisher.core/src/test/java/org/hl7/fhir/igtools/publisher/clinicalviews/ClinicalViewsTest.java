@@ -118,6 +118,33 @@ class ClinicalViewsTest {
     }
   }
 
+  // the names and the file content are generate.py's code_list() and write_codes() on the same options
+  @Test
+  void namesAndWritesCodeListsAsTheReferenceImplementation() {
+    List<Object> shown = List.of("Ä \"quoted\" \\ back", "tab\there\nnl\r\b\f", "\u0001ctrl\u001f\u007f", "</script> & 'x' =  /", "漢字",
+      "😀");
+    Map<String, List<String>> lists = new java.util.HashMap<>();
+    assertEquals("2-16-840-1-114222-4-11-7901-9b8f8af4", Fhir.codeList(lists, "http://phinvads.cdc.gov/fhir/ValueSet/2.16.840.1.114222.4.11.7901/", shown));
+    assertEquals("urn-oid-9b8f8af4", Fhir.codeList(lists, "urn:oid:ÅÄÖ", shown));
+    assertEquals("9b8f8af4", Fhir.codeList(lists, "http://example.org/ÅÄÖ", shown));
+    String ref = Fhir.codeList(lists, "http://example.org/fhir/ValueSet/a-very-long-value-set-name-that-goes-on-and-on-and-on", shown);
+    assertEquals("a-very-long-value-set-name-that-goes-on--9b8f8af4", ref);
+    assertEquals("(window.CV_CODES = window.CV_CODES || {})[\"a-very-long-value-set-name-that-goes-on--9b8f8af4\"] = [\"Ä \\\"quoted\\\" \\\\ back\","
+      + "\"tab\\there\\nnl\\r\\b\\f\",\"\\u0001ctrl\\u001f\u007f\",\"</script> & 'x' =  /\",\"漢字\",\"😀\"];\n",
+      Fhir.codesScript(ref, lists.get(ref)));
+  }
+
+  @Test
+  void dataNamesTheFolderOfItsCodeFiles() throws Exception {
+    JsonObject data = build(null);
+    for (Map.Entry<String, String> f : ClinicalViews.siteFiles(data, "../clinical-views-data/codes/").entrySet()) {
+      if (f.getKey().startsWith("clinical-views-data/")) {
+        assertTrue(f.getValue().contains("\"codes\":\"../clinical-views-data/codes/\""), f.getKey());
+      }
+    }
+    assertFalse(data.getJsonObject("meta").has("codes"));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {
     "{\"views\":[{\"profile\":\"west-a-heart-rate\"}]}",

@@ -4531,20 +4531,28 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
         org.hl7.fhir.utilities.json.parser.JsonParser.parseObject(bs.toByteArray()));
       // each language's pages get the views in that language; the guide's own language also goes in the root folder
       List<String> langs = isNewML() ? allLangs() : List.of(pf.defaultTranslationLang == null ? "en" : pf.defaultTranslationLang);
-      Map<String, Map<String, String>> byLang = new LinkedHashMap<>();
+      Map<String, JsonObject> byLang = new LinkedHashMap<>();
       for (String l : langs) {
-        byLang.put(l, ClinicalViews.siteFiles(cv.build(config, langs, l)));
+        byLang.put(l, cv.build(config, langs, l));
       }
       for (String w : new LinkedHashSet<>(cv.warnings())) {
         pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.INFORMATIONAL, "clinical-views", w, ValidationMessage.IssueSeverity.INFORMATION));
       }
-      Map<String, String> files = byLang.get(langs.get(0));
       String data = "clinical-views-data/";
+      // the options of long value sets, for every language, written once: the form loads them, from beside the root pages' data, when such a
+      // field is first used; a language folder's pages reach them one level up
+      Map<String, String> codeFiles = cv.codeFiles(new ArrayList<>(byLang.values()));
+      String codes = codeFiles.isEmpty() ? null : data + "codes/";
+      for (Map.Entry<String, String> f : codeFiles.entrySet()) {
+        FileUtilities.createDirectory(Utilities.path(pf.tempDir, "clinical-views-data", "codes"));
+        FileUtilities.stringToFile(f.getValue(), Utilities.path(pf.tempDir, "clinical-views-data", "codes", f.getKey()));
+      }
+      Map<String, String> files = ClinicalViews.siteFiles(byLang.get(langs.get(0)), codes);
       Map<String, Map<String, String>> folders = new LinkedHashMap<>();
       folders.put(Utilities.path(pf.tempDir, "clinical-views-data"), files);
       if (isNewML()) {
         for (String l : langs) {
-          folders.put(Utilities.path(pf.tempDir, l, "clinical-views-data"), byLang.get(l));
+          folders.put(Utilities.path(pf.tempDir, l, "clinical-views-data"), ClinicalViews.siteFiles(byLang.get(l), codes == null ? null : "../" + codes));
         }
       }
       for (Map.Entry<String, Map<String, String>> dir : folders.entrySet()) {

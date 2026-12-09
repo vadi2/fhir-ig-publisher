@@ -4865,6 +4865,9 @@ final class Profile {
       if (total > opts.size()) {
         n.put("more", total - opts.size());
       }
+      if (shown.size() > MAX_OPTIONS) {
+        nvs.put("codes", codeList(b.codeLists, url, shown));
+      }
     }
     Map<Object, Set<Object>> codes = new LinkedHashMap<>();
     for (Map<String, Object> c : contains) {

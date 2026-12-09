@@ -2566,6 +2566,68 @@ final class Fhir {
     return o;
   }
 
+  /**
+   * The name of the file holding a long value set's every option: the last part of its URL and a hash of the options, so that fields, profiles
+   * and languages with the same options share one file. Records the options under that name in lists.
+   */
+  static String codeList(Map<String, List<String>> lists, String url, List<Object> shown) {
+    String tail = head(strip(rpartition(rstrip(url, "/"), "/")[2].replaceAll("[^A-Za-z0-9]+", "-"), "-"), 40);
+    List<String> texts = new ArrayList<>();
+    for (Object o : shown) {
+      texts.add(str(o));
+    }
+    byte[] hash;
+    try {
+      hash = java.security.MessageDigest.getInstance("SHA-256").digest(String.join("\n", texts).getBytes(StandardCharsets.UTF_8));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+    String ref = (tail.isEmpty() ? "" : tail + "-") + java.util.HexFormat.of().formatHex(hash).substring(0, 8);
+    lists.put(ref, texts);
+    return ref;
+  }
+
+  /**
+   * A script adding a long value set's options to window.CV_CODES, as JSON with no spaces and non-ASCII text as it is: escaping only quotes,
+   * backslashes and control characters, the same as Python's json.dumps(ensure_ascii=False)
+   */
+  static String codesScript(String ref, List<String> texts) {
+    StringBuilder out = new StringBuilder("(window.CV_CODES = window.CV_CODES || {})[");
+    jsonString(out, ref);
+    out.append("] = [");
+    for (int i = 0; i < texts.size(); i++) {
+      if (i > 0) {
+        out.append(',');
+      }
+      jsonString(out, texts.get(i));
+    }
+    return out.append("];\n").toString();
+  }
+
+  private static void jsonString(StringBuilder out, String s) {
+    out.append('"');
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '"' -> out.append("\\\"");
+        case '\\' -> out.append("\\\\");
+        case '\n' -> out.append("\\n");
+        case '\r' -> out.append("\\r");
+        case '\t' -> out.append("\\t");
+        case '\b' -> out.append("\\b");
+        case '\f' -> out.append("\\f");
+        default -> {
+          if (c < 0x20) {
+            out.append(String.format("\\u%04x", (int) c));
+          } else {
+            out.append(c);
+          }
+        }
+      }
+    }
+    out.append('"');
+  }
+
   /** o with the objects whose ids are keys of by put in their place, sharing what is left unchanged. */
   static Object replace(Object o, Map<Id, Object> by) {
     if (by.containsKey(new Id(o))) {

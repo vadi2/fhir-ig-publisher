@@ -39,6 +39,8 @@ public class ClinicalViews {
   private final Map<String, Object> manifest;
   private final Map<String, Object> expansions;
   private final List<String> warnings = new ArrayList<>();
+  // the options of long value sets, by code file name, from every build of this guide (in any language)
+  private final Map<String, List<String>> codeLists = new HashMap<>();
 
   /**
    * @param folder the publisher output (or temp) folder holding the StructureDefinition-*.json and other resources
@@ -85,6 +87,7 @@ public class ClinicalViews {
       cfg.put(e.getKey(), e.getKey().equals("strings") ? e.getValue() : inLanguage(e.getValue(), langs));
     }
     Build b = new Build(folder, str(get(cfg, "titlePrefix", "")), packageDirs, manifest, expansions, warnings);
+    b.codeLists = codeLists;
     List<Map<String, Object>> views = new ArrayList<>();
     java.util.Set<String> ids = new java.util.HashSet<>();
     for (Map<String, Object> v : maps(cfg, "views")) {
@@ -190,6 +193,17 @@ public class ClinicalViews {
    * _data/clinicalviews.json, which names the view shown on each profile's page
    */
   public static Map<String, String> siteFiles(JsonObject data) {
+    return siteFiles(data, null);
+  }
+
+  /**
+   * The same, with codes as the data's meta.codes: the folder holding the code files (see codeFiles), relative to the profile pages, ending in
+   * '/'; or null when there are none
+   */
+  public static Map<String, String> siteFiles(JsonObject data, String codes) {
+    if (codes != null) {
+      data = withCodes(data, codes);
+    }
     Map<String, String> files = new LinkedHashMap<>();
     JsonObject profiles = new JsonObject();
     for (JsonObject m : data.getJsonObjects("models")) {
@@ -209,6 +223,58 @@ public class ClinicalViews {
     site.add("profiles", profiles);
     files.put("_data/clinicalviews.json", compose(site, true));
     return files;
+  }
+
+  /** data with meta.codes set, leaving data unchanged. */
+  private static JsonObject withCodes(JsonObject data, String codes) {
+    JsonObject meta = new JsonObject();
+    for (org.hl7.fhir.utilities.json.model.JsonProperty p : data.getJsonObject("meta").getProperties()) {
+      if (!p.getName().equals("codes")) {
+        meta.add(p.getName(), p.getValue());
+      }
+    }
+    meta.add("codes", codes);
+    JsonObject out = new JsonObject();
+    for (org.hl7.fhir.utilities.json.model.JsonProperty p : data.getProperties()) {
+      out.add(p.getName(), p.getName().equals("meta") ? meta : p.getValue());
+    }
+    return out;
+  }
+
+  /**
+   * The code files the forms of the given data load when a field whose value set is too long to list in the page is first used, by file name
+   * ({name}.js), sorted: one per distinct list over all the data, such as each language's build of the guide. Empty when no field needs one.
+   * The files go in one folder, which each data file's meta.codes names (see siteFiles).
+   */
+  public Map<String, String> codeFiles(List<JsonObject> datas) {
+    java.util.TreeSet<String> refs = new java.util.TreeSet<>();
+    for (JsonObject data : datas) {
+      for (JsonObject m : data.getJsonObjects("models")) {
+        for (String t : List.of("root", "all")) {
+          if (m.has(t) && m.get(t) instanceof JsonObject tree) {
+            codeRefs(tree, refs);
+          }
+        }
+      }
+    }
+    Map<String, String> files = new LinkedHashMap<>();
+    for (String ref : refs) {
+      files.put(ref + ".js", codesScript(ref, codeLists.get(ref)));
+    }
+    return files;
+  }
+
+  private static void codeRefs(JsonObject n, Set<String> refs) {
+    if (n.get("vs") instanceof JsonObject vs && vs.has("codes")) {
+      refs.add(vs.asString("codes"));
+    }
+    if (n.get("children") instanceof JsonArray kids) {
+      for (org.hl7.fhir.utilities.json.model.JsonElement c : kids.getItems()) {
+        if (c instanceof JsonObject k) {
+          codeRefs(k, refs);
+        }
+      }
+    }
   }
 
   private static String script(JsonObject data) {
@@ -688,6 +754,16 @@ public class ClinicalViews {
     if (!rules.isEmpty()) {
       model.put("rules", rules);
     }
+    for (Map<String, Object> t : trees) {
+      // only a coded field offers options, and one whose options were cut down to a few, or fixed, has no more of them to load
+      walk(t, n -> {
+        if (n.get("vs") instanceof Map && T(M(n.get("vs")).get("codes")) && !(T(n.get("more")) && eq(n.get("type"), "coded"))) {
+          Map<String, Object> vs = new LinkedHashMap<>(M(n.get("vs")));
+          vs.remove("codes");
+          n.put("vs", vs);
+        }
+      });
+    }
     int[] uid = {0};
     for (Map<String, Object> t : trees) {
       walk(t, n -> n.put("uid", str(view.get("id")) + "-" + uid[0]++));
@@ -1050,14 +1126,40 @@ public class ClinicalViews {
     JsonObject cfg = config == null ? null : JsonParser.parseObject(Files.readString(Path.of(config), StandardCharsets.UTF_8), false, true);
     ClinicalViews cv = new ClinicalViews(dir.toFile(), packages, manifest, expansions);
     // the last of --lang en,sv is written, the first being the guide's own
-    String json = compose(cv.build(cfg, langs, langs.get(langs.size() - 1)), true);
+    JsonObject data = cv.build(cfg, langs, langs.get(langs.size() - 1));
     for (String w : cv.warnings()) {
       System.err.println("warning: " + w);
     }
     if (out == null) {
-      System.out.println(json);
-    } else {
-      Files.writeString(Path.of(out), json, StandardCharsets.UTF_8);
+      System.out.println(compose(data, true));
+      return;
     }
+    // the options of long value sets, in a folder beside the output named after it, as the standalone page has them
+    Path o = Path.of(out).toAbsolutePath();
+    String stem = o.getFileName().toString();
+    Path codes = o.resolveSibling((stem.lastIndexOf('.') > 0 ? stem.substring(0, stem.lastIndexOf('.')) : stem) + "-codes");
+    Map<String, String> files = cv.codeFiles(List.of(data));
+    if (!files.isEmpty()) {
+      Files.createDirectories(codes);
+      data.getJsonObject("meta").add("codes", codes.getFileName() + "/");
+    }
+    for (Map.Entry<String, String> f : files.entrySet()) {
+      Files.writeString(codes.resolve(f.getKey()), f.getValue(), StandardCharsets.UTF_8);
+    }
+    if (Files.isDirectory(codes)) {
+      try (var old = Files.newDirectoryStream(codes, "*.js")) {
+        for (Path f : old) {
+          if (!files.containsKey(f.getFileName().toString())) {
+            Files.delete(f);
+          }
+        }
+      }
+      try (var left = Files.list(codes)) {
+        if (left.findAny().isEmpty()) {
+          Files.delete(codes);
+        }
+      }
+    }
+    Files.writeString(Path.of(out), compose(data, true), StandardCharsets.UTF_8);
   }
 }
