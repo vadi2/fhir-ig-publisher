@@ -2566,6 +2566,36 @@ final class Fhir {
     return o;
   }
 
+  /** o with the objects whose ids are keys of by put in their place, sharing what is left unchanged. */
+  static Object replace(Object o, Map<Id, Object> by) {
+    if (by.containsKey(new Id(o))) {
+      return by.get(new Id(o));
+    }
+    if (o instanceof Map) {
+      Map<String, Object> m = M(o);
+      Map<String, Object> out = new LinkedHashMap<>();
+      boolean same = true;
+      for (Map.Entry<String, Object> en : m.entrySet()) {
+        Object v = replace(en.getValue(), by);
+        same &= v == en.getValue();
+        out.put(en.getKey(), v);
+      }
+      return same ? o : out;
+    }
+    if (o instanceof List) {
+      List<Object> l = L(o);
+      List<Object> out = new ArrayList<>();
+      boolean same = true;
+      for (Object v : l) {
+        Object r = replace(v, by);
+        same &= r == v;
+        out.add(r);
+      }
+      return same ? o : out;
+    }
+    return o;
+  }
+
   /** What the form fills in for one repetition of a group: the values of each part, and the repetitions of a repeating group inside it. */
   static Map<String, Object> repValues(Map<String, Object> n) {
     Map<String, Object> out = new LinkedHashMap<>();

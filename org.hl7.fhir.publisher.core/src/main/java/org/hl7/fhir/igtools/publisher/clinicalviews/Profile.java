@@ -544,11 +544,12 @@ final class Profile {
           n.put("obl", new ArrayList<>(obligations.get(eid)));
         }
       }
-      // the field is the choice: its own name, and the other types it allows when the slice does not rule them out
+      // the field is the choice: its own name, and in All elements the other types it allows when the slice does not rule them out
+      // (Key elements shows only the supported type, so it names that type alone)
       if (!labels.containsKey(id(one)) && !labelLike(one.get("label")) && T(typeSliceLabel(rpartition(id(one), ".")[2], one))) {
         n.put("label", label(e));
       }
-      if (num(one, "min", 0) < 1) {
+      if (everything && num(one, "min", 0) < 1) {
         for (String t : allowed) {
           if (!taken.contains(t)) {
             n.put("typeText", typeText(allowed));
@@ -1069,14 +1070,27 @@ final class Profile {
             ks.add(c);
           }
         }
+        // a sliced element: one value per slice, and one of the repetitions no slice takes beside them; else the element's values as a whole
         List<Map<String, Object>> sliced = new ArrayList<>();
+        List<Map<String, Object>> otherVals = new ArrayList<>();
+        List<Map<String, Object>> notOther = new ArrayList<>();
         for (Map<String, Object> c : ks) {
           if (str(get(c, "path", "")).startsWith(eid + ":") && T(c.get("ex"))) {
             sliced.add(c);
           }
+          if (eq(c.get("path"), eid) && eq(c.get("labelType"), "other")) {
+            if (T(c.get("ex"))) {
+              otherVals.add(c);
+            }
+          } else {
+            notOther.add(c);
+          }
         }
-        if (!sliced.isEmpty()) {
+        if (sliced.isEmpty()) {
+          ks = notOther;
+        } else {
           ks = sliced;
+          ks.addAll(otherVals);
         }
         int given = 0;
         List<String> named = new ArrayList<>();
@@ -1637,12 +1651,66 @@ final class Profile {
     return n;
   }
 
-  /** One field for the repetitions of an open-sliced datatype that no slice takes, e.g. Identifier (other). */
+  /** One field for the repetitions of an open-sliced datatype that no slice takes, e.g. Identifier (other), with the example's ones. */
   Map<String, Object> otherPart(Map<String, Object> e) {
     Map<String, Object> held = example;
-    example = null;
-    Map<String, Object> n = leaf(e);
-    example = held;
+    String eid = id(e);
+    if (T(held)) {
+      // the example's repetitions a slice takes are that slice's: what is left in each object holding them is this field's
+      List<Object> owners = new ArrayList<>();
+      String key = partition(rpartition(eid, ".")[2], ":")[0];
+      resolve(listOf(held), pathSegs(eid), root(eid), false, owners);
+      Set<Id> taken = new HashSet<>();
+      for (Map<String, Object> s : kidsOf(eid)) {
+        if (isSlice(id(s))) {
+          for (Object v : resolve(listOf(held), pathSegs(id(s)), root(id(s)))) {
+            taken.add(new Id(v));
+          }
+        }
+      }
+      Map<Id, Object> cut = new HashMap<>();
+      for (Object o : owners) {
+        if (!(o instanceof Map)) {
+          continue;
+        }
+        Map<String, Object> om = M(o);
+        boolean any = false;
+        for (Object x : asList(om.get(key))) {
+          any |= taken.contains(new Id(x));
+        }
+        if (!any) {
+          continue;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> en : om.entrySet()) {
+          if (en.getKey().equals(key)) {
+            List<Object> left = new ArrayList<>();
+            for (Object x : asList(en.getValue())) {
+              if (!taken.contains(new Id(x))) {
+                left.add(x);
+              }
+            }
+            copy.put(en.getKey(), left);
+          } else {
+            copy.put(en.getKey(), en.getValue());
+          }
+        }
+        cut.put(new Id(o), copy);
+      }
+      example = cut.isEmpty() ? held : M(replace(held, cut));
+      if (example != held) {
+        b.copies.put(new Id(example), held);
+      }
+    }
+    Map<String, Object> n;
+    try {
+      n = leaf(e);
+    } finally {
+      if (example != held) {
+        b.copies.remove(new Id(example));
+      }
+      example = held;
+    }
     partNotes(n, e);
     n.put("labelType", "other");
     n.put("label", str(n.get("label")) + " (other)");
@@ -1851,7 +1919,7 @@ final class Profile {
   List<Map<String, Object>> sliceContent(Map<String, Object> s, String shown) {
     List<Map<String, Object>> plain = new ArrayList<>();
     for (Map<String, Object> c : children(id(s))) {
-      if (!id(c).equals(shown) && !isSlice(id(c)) && !prohibited(c) && !isTech(c) && !hide.contains(id(c)) && (everything || !isTechnical(c))) {
+      if (!id(c).equals(shown) && !isSlice(id(c)) && !prohibited(c) && !isTech(c) && !hide.contains(id(c)) && (everything || !technical(c))) {
         plain.add(c);
       }
     }
@@ -4910,6 +4978,16 @@ final class Profile {
     return s.isEmpty() ? null : s;
   }
 
+  /** True when a value set's display of a code is that code's display in one of the value set's own systems. */
+  private boolean namedInOwnSystem(List<Object> systems, Object code, Object shown) {
+    for (Object s : systems) {
+      if (eq(b.display(s, code), shown)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   List<String> exampleValues(String eid) {
     return exampleValues(eid, null, List.of(), false, null);
   }
@@ -4956,8 +5034,10 @@ final class Profile {
     Object lang = example.get("language");
     for (Object v : vals) {
       for (Map<String, Object> c : codingsIn(v)) {
-        // the value set's display, as the form lists it, outranks the example's own
-        if (T(given.get(c.get("code")))) {
+        // the value set's display, as the form lists it, outranks the example's own, but not that of a code of the same name
+        // from another system (NHI department 15 is not service type 15, Aromatherapy)
+        if (T(given.get(c.get("code"))) && !(T(systems) && T(c.get("system")) && !systems.contains(c.get("system"))
+          && namedInOwnSystem(systems, c.get("code"), given.get(c.get("code"))))) {
           continue;
         }
         String own = ownDisplay(c, lang);
