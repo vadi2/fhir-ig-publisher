@@ -23,29 +23,32 @@ final class Fhir {
   private Fhir() {
   }
 
-  static final Set<String> ROOT_TECH = Set.of("meta", "implicitRules", "language", "text", "contained");
-  static final Set<String> ANY_TECH = Set.of("id", "extension", "modifierExtension");
-  static final Set<String> DOC_KEYS = Set.of("short", "definition", "comment", "requirements", "alias");
-  static final Set<String> LEAF_TYPES = Set.of("Identifier", "CodeableConcept", "Coding", "Quantity", "SimpleQuantity", "Duration", "Age",
+  static final Set<String> ROOT_TECH = nullSafe(Set.of("meta", "implicitRules", "language", "text", "contained"));
+  static final Set<String> ANY_TECH = nullSafe(Set.of("id", "extension", "modifierExtension"));
+  static final Set<String> DOC_KEYS = nullSafe(Set.of("short", "definition", "comment", "requirements", "alias"));
+  static final Set<String> LEAF_TYPES = nullSafe(Set.of("Identifier", "CodeableConcept", "Coding", "Quantity", "SimpleQuantity", "Duration", "Age",
     "Distance", "Count", "Period", "Reference", "CodeableReference", "Ratio", "RatioRange", "Range", "Annotation", "ContactPoint", "Money",
-    "Attachment", "Signature", "Extension", "Narrative");
+    "Attachment", "Signature", "Extension", "Narrative"));
   static final Map<String, String> TYPE_MAP = map("string", "text", "markdown", "text", "Annotation", "text", "uri", "text", "url", "text",
     "canonical", "text", "Attachment", "text", "ContactPoint", "text", "HumanName", "text", "Address", "text", "base64Binary", "text",
-    "code", "coded", "Coding", "coded", "CodeableConcept", "coded", "Identifier", "id", "oid", "id", "uuid", "id", "id", "id",
+    "code", "coded", "Coding", "coded", "CodeableConcept", "coded", "Identifier", "id", "oid", "text", "uuid", "text", "id", "text",
     "Quantity", "quantity", "SimpleQuantity", "quantity", "Duration", "quantity", "Age", "quantity", "Distance", "quantity", "Count", "quantity",
     "Money", "quantity", "Range", "range", "integer", "count", "positiveInt", "count", "unsignedInt", "count", "integer64", "count",
     "decimal", "decimal", "Ratio", "ratio", "RatioRange", "ratio", "date", "date", "dateTime", "datetime", "instant", "datetime",
     "time", "time", "Period", "period", "boolean", "bool", "Reference", "link");
-  static final Set<String> CONFORMANCE = Set.of("StructureDefinition", "ValueSet", "CodeSystem", "ConceptMap", "NamingSystem",
-    "ImplementationGuide", "CapabilityStatement", "SearchParameter", "OperationDefinition", "StructureMap", "package", "expansions", "qa");
-  static final Set<String> PRIMITIVES = Set.of("instant", "markdown", "canonical", "uri", "url", "string", "code", "id", "oid", "uuid", "base64Binary");
+  static final Set<String> CONFORMANCE = nullSafe(Set.of("StructureDefinition", "ValueSet", "CodeSystem", "ConceptMap", "NamingSystem",
+    "ImplementationGuide", "CapabilityStatement", "SearchParameter", "OperationDefinition", "StructureMap", "package", "expansions", "qa"));
+  // datatypes of several parts with no field of their own, drawn as a group of their parts
+  static final Set<String> STRUCTURED = nullSafe(Set.of("Dosage", "ContactDetail", "ExtendedContactDetail", "RelatedArtifact", "UsageContext", "DataRequirement",
+    "TriggerDefinition", "ParameterDefinition", "Contributor"));
+  static final Set<String> PRIMITIVES = nullSafe(Set.of("instant", "markdown", "canonical", "uri", "url", "string", "code", "id", "oid", "uuid", "base64Binary"));
   static final List<String> DESCRIBE_KEYS = List.of("code", "vaccineCode", "recommendation.vaccineCode", "medication", "suppliedItem.item",
     "item.concept", "itemCodeableConcept", "substance.code", "administrableDoseForm", "event", "description", "relationship", "type", "class",
     "category", "diagnosis.condition", "instantiatesCanonical", "protocol", "productCode", "ingredient.item", "payor",
     "practitioner", "organization", "agent.who", "patient", "subject", "telecom");
   static final int WHAT_KEYS = 21;
-  static final Set<String> CONTACT_SYSTEMS = Set.of("phone", "fax", "email", "pager", "url", "sms", "other");
-  static final Set<String> ADDRESS_KEYS = Set.of("id", "extension", "use", "type", "text", "line", "city", "district", "state", "postalCode", "country", "period");
+  static final Set<String> CONTACT_SYSTEMS = nullSafe(Set.of("phone", "fax", "email", "pager", "url", "sms", "other"));
+  static final Set<String> ADDRESS_KEYS = nullSafe(Set.of("id", "extension", "use", "type", "text", "line", "city", "district", "state", "postalCode", "country", "period"));
   static final Map<String, String> KIND_WORDS = map("link", "reference", "coded", "code", "text", "text", "date", "date", "datetime", "date and time",
     "quantity", "amount", "count", "number", "decimal", "number", "bool", "flag", "id", "identifier", "range", "range");
   static final Map<String, String> UNIT_WORDS = map("s", "second", "min", "minute", "h", "hour", "d", "day", "wk", "week", "mo", "month", "a", "year");
@@ -61,11 +64,13 @@ final class Fhir {
     "http://hl7.org/fhir/sid/cvx", "CVX", "http://www.ama-assn.org/go/cpt", "CPT", "http://dicom.nema.org/resources/ontology/DCM", "DICOM",
     "urn:iso:std:iso:3166", "ISO 3166", "urn:ietf:bcp:47", "BCP 47", "urn:iso:std:iso:11073:10101", "ISO/IEEE 11073", "http://www.orpha.net", "Orphanet");
   // short words a web address writes in lower case that stand for initials, as in icd-10-gm or local-drug-catalog
-  static final Set<String> SLUG_WORDS = Set.of("a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to", "not", "per", "via", "cs", "vs", "cat",
-    "day", "way", "use", "new", "old", "all", "end", "key", "age", "sex", "job", "law", "ear", "eye", "arm", "leg", "man", "son", "med", "lab");
+  static final Set<String> SLUG_WORDS = nullSafe(Set.of("a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to", "not", "per", "via", "cs", "vs", "cat",
+    "day", "way", "use", "new", "old", "all", "end", "key", "age", "sex", "job", "law", "ear", "eye", "arm", "leg", "man", "son", "med", "lab"));
   static final List<String> STRICT = List.of("required", "extensible", "preferred", "example");
+  // a code that is only an identifier, a UUID or an OID
+  static final Pattern OPAQUE_CODE = re("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|(?:urn:oid:)?[0-2](?:\\.\\d+){3,}");
   static final String CYRILLIC = "[\u0400-\u04ff]";
-  static final Set<String> CYRILLIC_LANGS = Set.of("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn");
+  static final Set<String> CYRILLIC_LANGS = nullSafe(Set.of("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn"));
   static final String TRANSLATION = "http://hl7.org/fhir/StructureDefinition/translation";
   // a template variable left unfilled when the package was made, such as {{title}} or ${DATE, T, D, -413}
   static final Pattern PLACEHOLDER = re("\\{\\{[^{}]*\\}\\}|\\$\\{[^{}]*\\}");
@@ -161,14 +166,21 @@ final class Fhir {
   // the language the views are written in, and the guide's own language; resources are translated on load when they differ
   static final ThreadLocal<String> LANG = ThreadLocal.withInitial(() -> "en");
   static final ThreadLocal<String> DEFAULT_LANG = ThreadLocal.withInitial(() -> "en");
-  static final List<String> PART_ORDER = List.of("type", "system", "code", "value", "contentType", "currency", "use");
-  static final Map<String, List<String>> FIXED_PARTS = Map.of("Identifier", List.of("type", "use", "assigner.display", "assigner.reference",
+  static final List<String> PART_ORDER = List.of("type", "system", "version", "code", "value", "contentType", "currency", "use", "targetFormat", "sigFormat");
+  static final Map<String, List<String>> FIXED_PARTS = nullSafe(Map.of("Identifier", List.of("type", "use", "assigner.display", "assigner.reference",
     "assigner.identifier.value"), "ContactPoint", List.of("system", "use"), "Attachment", List.of("contentType"),
-    "CodeableConcept", List.of("text"), "Money", List.of("currency"), "Ratio", List.of("numerator", "denominator"), "Reference", List.of("type"),
-    "HumanName", List.of("use"), "Address", List.of("use", "type"));
+    "CodeableConcept", List.of("text"), "Money", List.of("currency"), "Ratio", List.of("numerator", "denominator"), "Reference",
+    List.of("type", "identifier.type"), "HumanName", List.of("use"), "Address", List.of("use", "type"), "Signature", List.of("type")));
   // the part that is the field's value, shown as 'Fixed: ...' when the profile fixes it
-  static final Map<String, List<String>> VALUE_PARTS = Map.of("Identifier", List.of("value"), "ContactPoint", List.of("value"),
-    "Annotation", List.of("text"), "Reference", List.of("display", "reference", "identifier.value"));
+  static final Map<String, List<String>> VALUE_PARTS = nullSafe(Map.of("Identifier", List.of("value"), "ContactPoint", List.of("value"),
+    "Annotation", List.of("text"), "Reference", List.of("display", "reference", "identifier.value"), "HumanName", List.of("text"), "Address", List.of("text")));
+  // the part a field drawn as one is entered in, which a note that the profile requires or supports it would only repeat
+  static final Map<String, List<String>> CARRIER_PARTS = nullSafe(Map.ofEntries(Map.entry("Reference", List.of("reference")),
+    Map.entry("CodeableConcept", List.of("coding")), Map.entry("CodeableReference", List.of("concept", "reference")), Map.entry("Coding", List.of("system", "code")),
+    Map.entry("Identifier", List.of("value")), Map.entry("ContactPoint", List.of("value")), Map.entry("Annotation", List.of("text")),
+    Map.entry("Money", List.of("value")), Map.entry("Quantity", List.of("value")), Map.entry("SimpleQuantity", List.of("value")),
+    Map.entry("Duration", List.of("value")), Map.entry("Age", List.of("value")), Map.entry("Distance", List.of("value")), Map.entry("Count", List.of("value"))));
+  static final Set<String> QUANTITY_TYPES = nullSafe(Set.of("Quantity", "SimpleQuantity", "Duration", "Age", "Distance", "Count", "Money"));
   static final Map<String, String> CODE_SYSTEMS = map("Identifier|use", "http://hl7.org/fhir/identifier-use",
     "ContactPoint|system", "http://hl7.org/fhir/contact-point-system", "ContactPoint|use", "http://hl7.org/fhir/contact-point-use",
     "HumanName|use", "http://hl7.org/fhir/name-use", "Address|use", "http://hl7.org/fhir/address-use",
@@ -176,7 +188,7 @@ final class Fhir {
   // the template translates these words where they end a label, as it does TYPE_TEXT
   static final Map<String, String> TYPE_WORDS = map("dateTime", "date and time", "boolean", "yes / no", "CodeableConcept", "coded", "Coding", "coded",
     "string", "text", "markdown", "text", "Timing", "schedule", "integer", "number", "positiveInt", "number", "unsignedInt", "number",
-    "integer64", "number", "decimal", "number", "Reference", "reference", "instant", "date and time", "canonical", "web address",
+    "integer64", "number", "decimal", "number", "Reference", "reference", "instant", "date and time", "canonical", "reference",
     "uri", "web address", "url", "web address", "Quantity", "quantity", "SimpleQuantity", "quantity");
 
   static Map<String, String> map(String... kv) {
@@ -212,15 +224,28 @@ final class Fhir {
     s = sub("`([^`]+)`", m -> m.group(1), s);
     s = sub("(?m)^(\\s*)[*+-]\\s+", m -> m.group(1) + "• ", s);
     s = sub("\\\\([\\\\`*_{}\\[\\]()#+.!|<>-])", m -> m.group(1), s);
-    s = sub(re("</?(?:br|p|li|div|tr|td|th|h\\d|ul|ol|table|blockquote)\\b[^<>]*>", Pattern.CASE_INSENSITIVE), " ", s);
-    s = sub(re("</?(?:a|abbr|b|code|em|i|mark|span|strong|sub|sup|u|small)\\b[^<>]*>", Pattern.CASE_INSENSITIVE), "", s);
-    return unescape(sub("(?m)^#+\\s+", "", s));
+    s = sub(re("</?(?:br|p|li|div|tr|td|th|h\\d|ul|ol|table|blockquote|hr|pre|center|figure|figcaption|caption|thead|tbody|tfoot|dl|dt|dd)\\b[^<>]*>",
+      Pattern.CASE_INSENSITIVE), " ", s);
+    s = sub(re("</?(?:a|abbr|b|code|em|i|mark|span|strong|sub|sup|u|small|img|font|s|del|ins|q|cite|kbd|var|tt|big|wbr)\\b[^<>]*>",
+      Pattern.CASE_INSENSITIVE), "", s);
+    s = sub("(?m)^#+\\s+", "", s);
+    // a character reference to a line break or tab, as in 'as &#xA; in FHIR XML', is written about, so stays as written
+    StringBuilder out = new StringBuilder();
+    Matcher m = re("&#(?:x0*[9aAdD]|0*(?:9|10|13));").matcher(s);
+    int at = 0;
+    while (m.find()) {
+      out.append(unescape(s.substring(at, m.start()))).append(m.group());
+      at = m.end();
+    }
+    return out.append(unescape(s.substring(at))).toString();
   }
 
   static final Pattern ABBREVIATION = re("(?:\\b[A-Za-z]|(?:^|[\\s\"'(„“‘])\\d{1,2}|\\b(?:vs|cf|approx|incl|bzw|ca|nr|no|dr|ggf|evtl|bijv|bv|zgn|resp|eg|ie|abs|art|ziff|lit|bzgl|vgl|usw|inkl))$",
     Pattern.CASE_INSENSITIVE);
   static final Pattern LIST_ITEM = re("^(?:[*+•-]|\\d+[.)])\\s+");
-  static final Set<String> PLACEHOLDER_TEXTS = Set.of("todo", "tbd", "tba", "to do", "to be done", "to be defined");
+  // and authoring tools' defaults, as 'Short description' or 'No description'
+  static final Set<String> PLACEHOLDER_TEXTS = nullSafe(Set.of("todo", "tbd", "tba", "tbc", "to do", "to be done", "to be defined", "no description",
+    "no description available", "short description", "no definition", "description", "definition", "none"));
   static final Pattern LANG_TAG = re("^\\[([a-z]{2,3}(?:-[a-z]{2,4})?)\\]\\s*", Pattern.CASE_INSENSITIVE);
   static final Pattern FHIR_PATH = re("[A-Z][A-Za-z]+(?:\\.[a-z][A-Za-z]*(?:\\[x\\])?)+");
 
@@ -234,19 +259,58 @@ final class Fhir {
     if (xver != null) {
       t = sub("\\s*\\(new\\)$", "", t.substring(xver.end()));
     }
+    // a pointer to a web page, as Bundle.link.relation's '... - see http://www.iana.org/assignments/link-relations/...', goes
+    t = sub(re("(?:^|\\s*[,;(\u2013-]\\s*|(?<=[.!?])\\s+)see:?\\s+<?\\w+://[^\\s<>]+>?\\)?\\.?$", Pattern.CASE_INSENSITIVE), "", t);
+    // and so does one to the element's comment, which the views do not show
+    t = sub(re("(?:^|\\s*[,;(\u2013-]\\s*|(?<=[.!?])\\s+)see\\s+(?:the\\s+)?comments?\\)?\\.?$", Pattern.CASE_INSENSITIVE), "", t);
     return FHIR_PATH.matcher(rstrip(t, ".")).matches() || xver != null && FHIR_PATH.matcher(t).lookingAt() ? "" : t;
   }
 
-  static final Pattern CODE_LIST = re("^[\\w.-]+(?:\\s*\\|\\s*[\\w.-]+)+\\s*\\+?\\s*\\.?$");
+  // codes between pipes, also full-width ones, as 'male ｜ female ｜ other ｜ unknown', or three or more displays, or displays between bare
+  // pipes, as 'Hispanic or Latino|Not Hispanic or Latino', unlike 'Regional Registry ID | Identifiant régional' in two languages
+  static final String CODE_ITEM = "[\\w.'/()]+(?:-[\\w.'/()]+)*";
+  static final String DISPLAY_ITEM = "[\\w'/]+(?:-[\\w'/]+)*(?: [\\w'/]+(?:-[\\w'/]+)*){0,5}";
+  static final Pattern CODE_LIST = re("^(?:" + CODE_ITEM + "(?:\\s*[|\uff5c]\\s*" + CODE_ITEM + ")+|" + DISPLAY_ITEM + "(?:\\s*[|\uff5c]\\s*" + DISPLAY_ITEM
+    + "){2,}|" + DISPLAY_ITEM + "(?:[|\uff5c]" + DISPLAY_ITEM + ")+)\\s*\\+?\\s*\\.?$");
+  // and three or more codes before or after the words of a text, as in 'home ｜ work ｜ temp ｜ old ｜ billing － 此地址的用途'
+  static final Pattern CODE_LIST_AROUND = re("^" + CODE_ITEM + "(?:\\s*[|\uff5c]\\s*" + CODE_ITEM + "){2,}(?:\\s*[|\uff5c])?\\s*\\+?\\s*[-\uff0d\u2013\u3002.,\uff0c:\uff1a]?\\s*(?=\\S)|\\s*[,\uff0c:\uff1a]\\s*"
+    + CODE_ITEM + "(?:\\s*[|\uff5c]\\s*" + CODE_ITEM + "){2,}\\s*\\+?$");
   static final Pattern IDENTIFIER = re("^(?:[A-Za-z][a-z]+(?:[A-Z][a-z]+)+|\\S*\\[x\\])\\.?$");
   // base texts of every extension, also those SUSHI and Forge give a slice
-  static final Set<String> GENERIC = Set.of("extension", "an extension", "optional extensions element", "optional extension element - found in all resources",
+  static final Set<String> GENERIC = nullSafe(Set.of("extension", "an extension", "optional extensions element", "optional extension element - found in all resources",
     "value of extension", "additional content defined by implementations", "extensions that cannot be ignored",
     "may be used to represent additional information that is not part of the basic definition of the element",
     "may be used to represent additional information that is not part of the basic definition of the resource",
     "value of extension - must be one of a constrained set of the data types (see extensibility for a list)",
-    "value of extension - may be a resource or one of a constrained set of the data types (see extensibility in the spec for list)");
-  static final Set<String> ANY_RESOURCE = Set.of("http://hl7.org/fhir/StructureDefinition/Resource", "http://hl7.org/fhir/StructureDefinition/DomainResource");
+    "value of extension - may be a resource or one of a constrained set of the data types (see extensibility in the spec for list)"));
+  /**
+   * Whether a text of a few words is a word and a camelCase name that starts with it, as 'Interpretationsbeeinflussende
+   * interpretationsbeeinflussendeEigenschaft', left by a search and replace.
+   */
+  static boolean echoedName(String text) {
+    List<String> words = splitWs(rstrip(text, "."));
+    if (words.size() > 3) {
+      return false;
+    }
+    for (int i = 0; i < words.size(); i++) {
+      String w = words.get(i);
+      if (!fullmatch("[a-z]{2,}[A-Z]\\w*", w)) {
+        continue;
+      }
+      for (int j = 0; j < words.size(); j++) {
+        if (j != i && fold(w).startsWith(fold(words.get(j)))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // datatype parts whose base text only names the datatype they have
+  static final Map<String, List<String>> DATATYPE_PARTS = nullSafe(Map.of("Coding", List.of("CodeableConcept.coding"), "CodeableConcept",
+    List.of("CodeableReference.concept"), "Reference", List.of("CodeableReference.reference")));
+
+  static final Set<String> ANY_RESOURCE = nullSafe(Set.of("http://hl7.org/fhir/StructureDefinition/Resource", "http://hl7.org/fhir/StructureDefinition/DomainResource"));
   static final Map<String, String> TYPE_TEXT = map("boolean", "yes / no", "string", "text", "markdown", "text", "code", "code", "Coding", "code",
     "CodeableConcept", "code", "integer", "number", "integer64", "number", "positiveInt", "number", "unsignedInt", "number", "decimal", "number",
     "date", "date", "dateTime", "date and time", "instant", "date and time", "time", "time", "Period", "period",
@@ -341,8 +405,9 @@ final class Fhir {
     if (answers.matches()) {
       return "LOINC answer list " + answers.group(1);
     }
-    // a web page or an OID says nothing about the codes; the binding may
-    boolean page = search("[.](?:html?|aspx?|php)\\b|[?#]", tail) || fullmatch("(?:urn:oid:)?[0-9.]+(?:--\\d+)?", tail);
+    // a web page, an OID or a bare 'vs' says nothing about the codes; the binding may
+    boolean page = search("[.](?:html?|aspx?|php)\\b|[?#]", tail) || fullmatch("(?:urn:oid:)?[0-9.]+(?:--\\d+)?", tail)
+      || List.of("vs", "valueset", "value-set").contains(lower(tail));
     String words = page ? "" : addressWords(url, true);
     Object named = null;
     for (Object x : list(binding, "extension")) {
@@ -353,6 +418,15 @@ final class Fhir {
     }
     String about = rstrip(str(plain(firstSentence(str(or(binding.get("description"), binding.get("documentation"), ""))))), ".");
     return T(words) ? words : T(named) ? humanize(str(named)) : 0 < len(about) && len(about) <= 120 ? about : "Value set";
+  }
+
+  /**
+   * The code system an implicit value set holds every code of: http://loinc.org for http://loinc.org/vs, http://snomed.info/sct for
+   * http://snomed.info/sct?fhir_vs; null for any other value set.
+   */
+  static String implicitSystem(String url) {
+    Matcher m = re("(.+?)(?:/vs|\\?(?:fhir_)?vs)").matcher(url);
+    return m.matches() ? m.group(1) : null;
   }
 
   /** A value set title with letters spelled out apart joined again, as HTTP Verb for 'H T T P Verb'. */
@@ -515,13 +589,34 @@ final class Fhir {
   static final Pattern GERMAN = re("[\u00e4\u00f6\u00fc\u00df\u00c4\u00d6\u00dc]|\\b(?:der|das|dem|und|oder|f\u00fcr|eines?|einer|nicht|wird|zur|zum|bei|mit|von|ist|im|auf|aller?)\\b"
     + "|\\w{3,}(?:ung|ungen|keit|heit|schaft)\\b");
   // words a slice name leaves out of the phrase it stands for, as in lieuDepart for 'Lieu de départ'
-  static final Set<String> LINKS = Set.of("d", "l", "de", "du", "des", "la", "le", "da", "do", "dos", "das", "di", "del", "van", "der", "den",
-    "von", "zu", "zur", "zum");
+  static final Set<String> LINKS = nullSafe(Set.of("d", "l", "de", "du", "des", "la", "le", "da", "do", "dos", "das", "di", "del", "van", "der", "den",
+    "von", "zu", "zur", "zum"));
+  // text in another language than English: German, or function words and accents of Romance languages
+  static final Pattern ROMANCE = re("\\b(?:del|las|los|el|que|para|por|con|une|des|du|les|della|nel|una|uno|dos)\\b", Pattern.CASE_INSENSITIVE);
+  static final Pattern FOREIGN = re(GERMAN.pattern() + "|" + ROMANCE.pattern() + "|[\u00e1\u00e9\u00ed\u00f3\u00fa\u00f1\u00e3\u00f5\u00e7\u00e0\u00e8\u00ec\u00f2]",
+    Pattern.CASE_INSENSITIVE);
+  // realms that profile ids start with, as us in us-core-patient
+  static final Set<String> REALMS = nullSafe(Set.of("us", "uv", "au", "ca", "ch", "eu", "uk", "nz", "dk", "se", "no", "fi", "nl", "de", "fr", "be", "at", "il", "ips"));
+  // short words that join others into a phrase rather than a name
+  static final Set<String> LINK_WORDS = nullSafe(Set.of("of", "to", "as", "at", "in", "on", "by", "or", "and", "for", "is"));
+  // two consonants that can start a word, as in IClaim or hRDrzava
+  static final Set<String> ONSETS = nullSafe(Set.of("bl", "br", "ch", "cl", "cr", "dr", "fl", "fr", "gl", "gn", "gr", "kl", "kn", "kr", "kv", "ph", "pf", "pl", "pr",
+    "ps", "qu", "sc", "sh", "sk", "sl", "sm", "sn", "sp", "st", "sv", "sw", "th", "tr", "tw", "vl", "wh", "wr", "zw"));
+
+  /**
+   * Of two capitals before lower case, the second starts a word, as in KAdministration or IClaim, unless that leaves no word to start, as in
+   * IDnumber or EPvisit, where the two are an acronym.
+   */
+  static String startsWord(Matcher m) {
+    String a = m.group(1), b = m.group(2), c = m.group(3);
+    return !ACRONYMS.containsKey(lower(a + b)) && ("AEIOUY".contains(b) || "aeiouy".contains(c) || ONSETS.contains(lower(b + c))) ? a + " " : a;
+  }
 
   /** Words of an id such as VSCat, memberID, e-mail or ergaenzende_Angaben, in their original case. */
   static List<String> splitName(String name) {
     name = sub("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z]{2})(?=[A-Z][a-z]{2})|(?<=[A-Za-z][a-z]{3})(?=[0-9]+(?:$|[^0-9A-Z]))|(?<=[0-9])(?=[a-z]{3})", " ",
       name.replace("[x]", ""));
+    name = sub("\\b([A-Z])(?=([A-Z])([a-z])[a-z])", Fhir::startsWord, name);
     name = sub("\\b([A-Z]{2,})(?=[a-z]{4,}\\b)", m -> m.group(1) + " ", name);
     // a hyphen next to a single letter joins (E-mail, INS-C), any other one separates
     return splitWs(sub("(?<=[^\\W_]{2})-(?=[^\\W_]{2})|(?<=[^\\W_])-(?=[0-9])|(?<=[0-9])-(?=[^\\W_])|_", " ", name));
@@ -777,7 +872,10 @@ final class Fhir {
     }
   }
 
-  /** Whether a folded word of an id shortens a word of the text (img for imaging, il for Israeli) or gives the initials of some (mrn). */
+  /**
+   * Whether a folded word of an id shortens a word of the text (img for imaging, il for Israeli), gives the initials of some (mrn) or shortens a
+   * run of words, each giving a letter, as ppn for Passport Number.
+   */
   static boolean abbreviates(String w, String text) {
     List<String> keys = new ArrayList<>();
     for (String x : findall("[" + LATIN + "]+", text)) {
@@ -802,7 +900,80 @@ final class Fhir {
         return true;
       }
     }
+    for (int i = 0; i < keys.size(); i++) {
+      for (int j = i + 2; j <= Math.min(i + w.length(), keys.size()); j++) {
+        List<String> ks = keys.subList(i, j);
+        String joined = String.join("", ks);
+        if (head(w, 1).equals(head(joined, 1)) && p.matcher(joined).matches() && ks.stream().allMatch(k -> w.contains(head(k, 1)))) {
+          return true;
+        }
+      }
+    }
     return false;
+  }
+
+  /**
+   * A guide's name from its package id, for a package without a title: the last part of the id that is not a FHIR version or a country or region
+   * code, as the package's description spells it (PS-AB for psab, OLIS for Ontario Laboratory Information System) or in words (Colonoscopy report).
+   */
+  static String packageWords(Object nameO, Object textO) {
+    List<String> parts = new ArrayList<>();
+    for (String x : split(str(or(nameO, "")), ".")) {
+      if (!fullmatch("r\\d+b?|stu\\d|fhir", x)) {
+        parts.add(x);
+      }
+    }
+    String name = parts.isEmpty() ? "" : parts.get(parts.size() - 1);
+    for (int i = parts.size() - 1; i >= 0; i--) {
+      if (len(parts.get(i)) > 2) {
+        name = parts.get(i);
+        break;
+      }
+    }
+    String text = str(or(textO, ""));
+    String found = !name.isEmpty() ? spelled(List.of(name), text, false, false) : null;
+    if (T(found)) {
+      return cap1(found);
+    }
+    List<String> words = findall("[" + LATIN + "]+(?:-[" + LATIN + "]+)*", text);
+    int n = len(name);
+    for (int i = 0; i < words.size() - n + 1; i++) {
+      if (n > 1) {
+        StringBuilder b = new StringBuilder();
+        boolean caps = true;
+        for (String w : words.subList(i, i + n)) {
+          b.append(head(w, 1));
+          caps &= isUpper(head(w, 1));
+        }
+        if (fold(b.toString()).equals(fold(name)) && caps) {
+          return upper(name);
+        }
+      }
+    }
+    // a name run together from a word of the description and another, as colonoscopyreport
+    Set<String> said = new HashSet<>();
+    for (String w : words) {
+      said.add(fold(w));
+    }
+    Integer k = null;
+    for (int j = n - 3; j > 3; j--) {
+      String h = name.substring(0, name.offsetByCodePoints(0, j));
+      if (isAlpha(h) && isLower(h) && said.contains(fold(h))) {
+        k = j;
+        break;
+      }
+    }
+    if (name.isEmpty()) {
+      return "";
+    }
+    return humanize(k != null ? name.substring(0, name.offsetByCodePoints(0, k)) + " " + name.substring(name.offsetByCodePoints(0, k)) : name);
+  }
+
+  /** Whether an authored label or a code's display reads as a field's name: one short line, not a sentence or a note. */
+  static boolean labelLike(Object textO) {
+    String text = textO instanceof String ? strip((String) textO) : "";
+    int n = splitWs(text).size();
+    return !text.isEmpty() && !text.contains("\n") && len(text) <= 60 && n <= 8 && !(text.endsWith(".") && n > 3);
   }
 
   /** A label's letters in lower case, in any script, so that Care team and Careteam compare equal. */
@@ -867,6 +1038,19 @@ final class Fhir {
     return null;
   }
 
+  /** 'value' for a choice an STU3 snapshot names by its one type, as valueQuantity for value[x]; null for any other element. */
+  static String typedChoice(String last, Map<String, Object> e) {
+    String base = rpartition(str(or(get(or(e.get("base"), new LinkedHashMap<>()), "path"), "")), ".")[2];
+    List<String> codes = new ArrayList<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      codes.add(str(or(t.get("code"), "")));
+    }
+    if (base.endsWith("[x]") && codes.size() == 1 && last.equals(base.substring(0, base.length() - 3) + upper(head(codes.get(0), 1)) + from(codes.get(0), 1))) {
+      return base.substring(0, base.length() - 3);
+    }
+    return null;
+  }
+
   /** 'Deceased (date and time)' for a value[x] type slice such as deceased[x]:deceasedDateTime. */
   static String typeSliceLabel(String last, Map<String, Object> e) {
     String words = typeSliceWords(last, e);
@@ -908,6 +1092,10 @@ final class Fhir {
     if (kinds.equals(Set.of("date", "datetime"))) {
       return "datetime";
     }
+    // a date and time is a period with a start
+    if (kinds.contains("period") && Set.of("date", "datetime", "period").containsAll(kinds)) {
+      return "period";
+    }
     if (kinds.equals(Set.of("coded", "link"))) {
       return T(bound) ? "coded" : "link";
     }
@@ -936,8 +1124,77 @@ final class Fhir {
     return segs.size() > 1 && (ROOT_TECH.contains(segs.get(1)) || segs.size() == 2 && segs.get(1).equals("id")) || eq(e.get("path"), "Bundle.entry.fullUrl");
   }
 
+  static final String OBLIGATION = "http://hl7.org/fhir/StructureDefinition/obligation";
+  // obligations that do not make a system use the element: only not failing on it, ignoring it, keeping it out of the narrative, or validating it
+  static final Set<String> NOT_SUPPORTING = nullSafe(Set.of("no-error", "ignore", "exclude-narrative", "reject-invalid", "accept-invalid"));
+
+  /** Element id -> the obligation codes (SHALL:populate ...) on it, from the element and from the profile's ones that name it with elementId. */
+  static Map<Object, List<String>> obligations(Map<String, Object> sd) {
+    Map<Object, List<Object>> out = new LinkedHashMap<>();
+    for (Map<String, Object> e : elements(sd, "snapshot")) {
+      for (Object x : list(e, "extension")) {
+        if (x instanceof Map && eq(get(x, "url"), OBLIGATION)) {
+          for (Object s : list(x, "extension")) {
+            if (eq(get(s, "url"), "code")) {
+              out.computeIfAbsent(e.get("id"), k -> new ArrayList<>()).add(get(s, "valueCode"));
+            }
+          }
+        }
+      }
+    }
+    for (Object x : list(sd, "extension")) {
+      if (x instanceof Map && eq(get(x, "url"), OBLIGATION)) {
+        List<Object> codes = new ArrayList<>();
+        for (Object s : list(x, "extension")) {
+          if (eq(get(s, "url"), "code")) {
+            codes.add(get(s, "valueCode"));
+          }
+        }
+        for (Object s : list(x, "extension")) {
+          if (eq(get(s, "url"), "elementId") && get(s, "valueString") instanceof String) {
+            out.computeIfAbsent(get(s, "valueString"), k -> new ArrayList<>()).addAll(codes);
+          }
+        }
+      }
+    }
+    Map<Object, List<String>> res = new LinkedHashMap<>();
+    for (Map.Entry<Object, List<Object>> en : out.entrySet()) {
+      List<String> codes = new ArrayList<>();
+      for (Object c : en.getValue()) {
+        if (c instanceof String) {
+          codes.add((String) c);
+        }
+      }
+      res.put(en.getKey(), dedupe(codes));
+    }
+    return res;
+  }
+
+  /** True for an obligation that makes the element supported, as Must Support does: SHALL or SHOULD do something with it. */
+  static boolean supporting(String code) {
+    String[] p = partition(code, ":");
+    return (p[0].equals("SHALL") || p[0].equals("SHOULD")) && !NOT_SUPPORTING.contains(p[2]);
+  }
+
+  /** The cross-version _datatype sub-extension, which only names the datatype the extension stands for. */
   static boolean isTypeMarker(Map<String, Map<String, Object>> byId, String eid) {
-    return eq(fixedValue(byId.get(eid + ".url")), "http://hl7.org/fhir/StructureDefinition/_datatype");
+    String marker = "http://hl7.org/fhir/StructureDefinition/_datatype";
+    Map<String, Object> e = byId.get(eid) == null ? new LinkedHashMap<>() : byId.get(eid);
+    if (eq(fixedValue(byId.get(eid + ".url")), marker)) {
+      return true;
+    }
+    // named by its fixed url, or by its slice name and the profile it is typed with when the url is left open
+    if (!eq(e.get("sliceName"), "_datatype")) {
+      return false;
+    }
+    for (Map<String, Object> t : maps(e, "type")) {
+      for (Object p : list(t, "profile")) {
+        if (split(str(p), "|").get(0).equals(marker)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   static String combine(String inner, String outer) {
@@ -1047,6 +1304,62 @@ final class Fhir {
     return new ArrayList<>();
   }
 
+  /**
+   * The snapshot with each part of a slice given the fixed or pattern value the differential sets on the same part of the unsliced element,
+   * which binds every repetition, unless the part has its own.
+   */
+  static List<Map<String, Object>> unslicedFixes(List<Map<String, Object>> els, List<Map<String, Object>> diff) {
+    Map<Object, Map<String, Object>> byId = new HashMap<>();
+    for (Map<String, Object> e : els) {
+      byId.put(e.get("id"), e);
+    }
+    List<Object[]> rules = new ArrayList<>();
+    for (Map<String, Object> d : diff) {
+      Map<String, Object> e = byId.get(d.get("id"));
+      if (e == null) {
+        continue;
+      }
+      for (String k : e.keySet()) {
+        if (k.startsWith("fixed") || k.startsWith("pattern")) {
+          rules.add(new Object[] {split(str(e.get("id")), "."), k, e.get(k)});
+          break;
+        }
+      }
+    }
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (Map<String, Object> e : els) {
+      if (!rules.isEmpty() && fixedValue(e) == null) {
+        List<String> segs = split(str(e.get("id")), ".");
+        Set<Object> codes = new HashSet<>();
+        for (Map<String, Object> t : maps(e, "type")) {
+          codes.add(t.get("code"));
+        }
+        for (Object[] r : rules) {
+          @SuppressWarnings("unchecked")
+          List<String> ds = (List<String>) r[0];
+          String k = (String) r[1];
+          // e.g. patternCode on a part of type code
+          String t = k.startsWith("fixed") ? k.substring(5) : k.substring(7);
+          if (ds.size() != segs.size() || ds.equals(segs)) {
+            continue;
+          }
+          boolean same = true;
+          for (int i = 0; i < segs.size() && same; i++) {
+            String a = segs.get(i), b = ds.get(i);
+            same = a.equals(b) || !b.contains(":") && split(a, ":").get(0).equals(b) || a.startsWith(b + "/");
+          }
+          if (same && (codes.isEmpty() || codes.contains(t) || codes.contains(lower(head(t, 1)) + from(t, 1)))) {
+            e = new LinkedHashMap<>(e);
+            e.put(k, r[2]);
+            break;
+          }
+        }
+      }
+      out.add(e);
+    }
+    return out;
+  }
+
   /** A fixed part without its code or identifier system, which shows on its own line; the UCUM unity unit '1' says nothing. */
   static Object noSystem(Object v) {
     if (v instanceof Map) {
@@ -1066,7 +1379,7 @@ final class Fhir {
     return v;
   }
 
-  static Map<String, Object> normalize(Map<String, Object> sd) {
+  static Map<String, Object> normalize(Map<String, Object> sd, java.util.function.Consumer<String> warn) {
     List<Map<String, Object>> all = new ArrayList<>(elements(sd, "snapshot"));
     all.addAll(elements(sd, "differential"));
     for (Map<String, Object> e : all) {
@@ -1099,8 +1412,107 @@ final class Fhir {
         }
       }
     }
+    dedupeElements(sd, warn);
+    sliceProfiledExtensions(sd);
     foldOrphanSlices(sd);
     return sd;
+  }
+
+  /**
+   * A malformed snapshot can repeat an element id (the base Bundle.identifier, then the profile's own constraint on it without a type): read
+   * one element, in the first one's place, with what the later copies say over what the earlier one says.
+   */
+  static void dedupeElements(Map<String, Object> sd, java.util.function.Consumer<String> warn) {
+    List<Map<String, Object>> els = elements(sd, "snapshot");
+    Map<Object, Map<String, Object>> first = new HashMap<>();
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (Map<String, Object> e : els) {
+      Object eid = e.get("id");
+      if (!(eid instanceof String) || !first.containsKey(eid)) {
+        first.putIfAbsent(eid, e);
+        out.add(e);
+        continue;
+      }
+      first.get(eid).putAll(e);
+    }
+    if (out.size() < els.size()) {
+      warn.accept(str(sd.get("id")) + ": its snapshot repeats " + (els.size() - out.size()) + " element ids; merged each into one");
+      M(sd.get("snapshot")).put("element", new ArrayList<Object>(out));
+    }
+  }
+
+  /**
+   * An extension element typed with one extension profile but not sliced (Condition.note.extension as hr-annotation-type) holds that extension
+   * as a slice would: read it as a slice named after the profile, under a bare extension element, so it shows as one.
+   */
+  static void sliceProfiledExtensions(Map<String, Object> sd) {
+    List<Map<String, Object>> els = elements(sd, "snapshot");
+    Set<String> ids = new HashSet<>();
+    for (Map<String, Object> e : els) {
+      ids.add(str(e.get("id")));
+    }
+    Map<String, String> named = new LinkedHashMap<>();
+    for (Map<String, Object> e : els) {
+      Object eidO = e.get("id");
+      List<Object> profs = new ArrayList<>();
+      List<Object> codes = new ArrayList<>();
+      for (Map<String, Object> t : maps(e, "type")) {
+        profs.addAll(list(t, "profile"));
+        codes.add(t.get("code"));
+      }
+      if (!(eidO instanceof String)) {
+        continue;
+      }
+      String eid = (String) eidO;
+      String lastSeg = rpartition(eid, ".")[2];
+      if (eid.contains(".") && (lastSeg.equals("extension") || lastSeg.equals("modifierExtension")) && !eq(e.get("max"), "0")
+        && codes.equals(List.of("Extension")) && profs.size() == 1 && ids.stream().noneMatch(i -> i.startsWith(eid + ":"))) {
+        String[] bits = split(str(profs.get(0)), "|").get(0).split("[/#]", -1);
+        named.put(eid, bits[bits.length - 1]);
+      }
+    }
+    if (named.isEmpty()) {
+      return;
+    }
+    for (String key : List.of("snapshot", "differential")) {
+      List<Object> out = new ArrayList<>();
+      for (Map<String, Object> e0 : elements(sd, key)) {
+        Map<String, Object> e = e0;
+        String eid = str(or(e.get("id"), ""));
+        String base = null;
+        for (String b : named.keySet()) {
+          if (eid.equals(b) || eid.startsWith(b + ".")) {
+            base = b;
+            break;
+          }
+        }
+        if (base == null) {
+          out.add(e);
+          continue;
+        }
+        String id = base + ":" + named.get(base) + eid.substring(base.length());
+        if (eid.equals(base)) {
+          if (key.equals("snapshot")) {
+            Map<String, Object> bare = new LinkedHashMap<>(e);
+            bare.put("min", 0);
+            bare.put("max", "*");
+            bare.put("type", new ArrayList<Object>(List.of(new LinkedHashMap<String, Object>(Map.of("code", "Extension")))));
+            bare.remove("mustSupport");
+            bare.remove("sliceName");
+            out.add(bare);
+          }
+          e = new LinkedHashMap<>(e);
+          e.put("sliceName", named.get(base));
+          e.remove("slicing");
+        }
+        Map<String, Object> c = new LinkedHashMap<>(e);
+        c.put("id", id);
+        out.add(c);
+      }
+      if (!out.isEmpty()) {
+        M(sd.get(key)).put("element", out);
+      }
+    }
   }
 
   private static String sliceChoice(String prefix, String seg, String eid, Map<String, Map<String, Object>> byId) {
@@ -1472,6 +1884,33 @@ final class Fhir {
     return d instanceof String && sameLang(or(lang, "en"), LANG.get()) && !foreignScript((String) d) ? (String) d : null;
   }
 
+  /** allCodings, each with the language of the resource holding it: a Bundle entry or contained resource's own, else its container's. */
+  static List<Object[]> langCodings(Object v, Object lang) {
+    List<Object[]> out = new ArrayList<>();
+    langCodings(v, lang, out);
+    return out;
+  }
+
+  private static void langCodings(Object v, Object lang, List<Object[]> out) {
+    if (v instanceof List) {
+      for (Object x : L(v)) {
+        langCodings(x, lang, out);
+      }
+    } else if (v instanceof Map) {
+      if (get(v, "resourceType") instanceof String && get(v, "language") instanceof String) {
+        lang = get(v, "language");
+      }
+      if (get(v, "code") instanceof String && get(v, "system") instanceof String) {
+        out.add(new Object[] {v, lang});
+      }
+      for (Object x : M(v).values()) {
+        if (x instanceof Map || x instanceof List) {
+          langCodings(x, lang, out);
+        }
+      }
+    }
+  }
+
   static List<Map<String, Object>> allCodings(Object v) {
     List<Map<String, Object>> out = new ArrayList<>();
     allCodings(v, out);
@@ -1725,13 +2164,21 @@ final class Fhir {
         return slice(sv, 0, 5);
       }
       if (sv.startsWith("<div")) {
-        String text = strip(sub("\\s+", " ", unescape(sub("<[^>]+>", " ", sv))));
+        // a table read out as text is its header words run into its cells
+        String text = strip(sub("\\s+", " ", unescape(sub("<[^>]+>", " ", sub("(?is)<table\\b.*?</table>", " ", sv)))));
         return text.startsWith("Generated Narrative") ? "" : clip(text);
       }
       return T(codes.get(sv)) ? s(codes.get(sv)) : sv;
     }
     if (v instanceof List) {
-      return joinFmt(", ", L(v), codes);
+      List<String> parts = new ArrayList<>();
+      for (Object x : L(v)) {
+        String f = fmt(x, codes);
+        if (T(f) && !parts.contains(f)) {
+          parts.add(f);
+        }
+      }
+      return String.join(", ", parts);
     }
     Map<String, Object> m = M(v);
     boolean anyValue = false;
@@ -1804,8 +2251,14 @@ final class Fhir {
     }
     if (m.get("language") instanceof String && (m.containsKey("expression") || m.containsKey("reference"))
       && Set.of("id", "extension", "description", "name", "language", "expression", "reference").containsAll(m.keySet())) {
-      // an Expression: what it is for, else the expression itself, not its language
-      return s(or(langText(m, "description"), m.get("expression"), m.get("name"), m.get("reference"), ""));
+      // an Expression: what it is for, else its name, else the expression when it names a definition ("Has CKD"),
+      // not code such as FHIRPath, queries or ELM, nor its language
+      String name = m.get("name") instanceof String ? humanize((String) m.get("name")) : "";
+      String expr = m.get("expression") instanceof String ? strip(strip((String) m.get("expression")), "\"") : "";
+      boolean named = fullmatch("text/cql[-.]identifier", (String) m.get("language")) || len(expr) <= 80 && (
+        !search("[(){}\\[\\].:<>=,;'\"%?\n]", expr) || m.get("expression") instanceof String && fullmatch("'[^'\n]*'", strip((String) m.get("expression"))));
+      Object d = langText(m, "description");
+      return T(d) ? s(d) : T(name) ? name : named ? expr : "";
     }
     if (m.containsKey("contentType") || m.containsKey("data") || (m.containsKey("url") && (m.containsKey("title")
       || Set.of("url", "size", "hash", "creation", "language", "height", "width", "frames", "duration", "pages").containsAll(m.keySet())))) {
@@ -1824,8 +2277,12 @@ final class Fhir {
       }
     }
     if (m.get("text") instanceof String && Set.of("text", "time", "authorReference", "authorString").containsAll(keys) && m.size() > 1) {
-      // an Annotation: the note alone, as who wrote it and when are not part of what was written
-      return s(langText(m, "text"));
+      // an Annotation: the note alone, as who wrote it and when are not part of what was written; its markdown as plain text
+      return String.join(" ", splitWs(str(plain(langText(m, "text")))));
+    }
+    if (m.get("linkId") instanceof String) {
+      // a questionnaire item: its question, else the items in it, and any answer; not its link id, type or pictures
+      return joinTruthy(", ", Arrays.asList(m.get("text") instanceof String ? s(langText(m, "text")) : fmt(m.get("item"), codes), fmt(m.get("answer"), codes)));
     }
     boolean asNeeded = false;
     for (String k : m.keySet()) {
@@ -1835,20 +2292,36 @@ final class Fhir {
       }
     }
     if (m.containsKey("coding") || (m.get("text") instanceof String && m.size() <= 2 && !asNeeded)) {
-      if (T(m.get("text"))) {
-        return s(langText(m, "text"));
-      }
       Object c = null;
       for (Object x : list(m, "coding")) {
-        if (codes.containsKey(get(x, "code"))) {
+        if (x instanceof Map && get(x, "code") != null && codes.containsKey(get(x, "code"))) {
           c = x;
           break;
         }
       }
       if (c == null) {
-        c = ((List<Object>) or(m.get("coding"), listOf(new LinkedHashMap<>()))).get(0);
+        for (Object x : list(m, "coding")) {
+          if (x instanceof Map) {
+            c = x;
+            break;
+          }
+        }
       }
-      return s(or(codes.get(get(c, "code")), get(c, "display"), get(c, "code", "")));
+      if (c == null) {
+        c = new LinkedHashMap<>();
+      }
+      Object code = get(c, "code");
+      Object name = or(code != null ? codes.get(code) : null, get(c, "display"));
+      if (T(m.get("text"))) {
+        // the coded meaning, as the form lists it, with the example's own wording beside it when that says more
+        String text = s(langText(m, "text"));
+        boolean hasName = name instanceof String && T(name);
+        if (hasName && !casefold((String) name).contains(casefold(text)) && !casefold(text).contains(casefold((String) name))) {
+          return name + " (" + text + ")";
+        }
+        return hasName && casefold((String) name).contains(casefold(text)) ? (String) name : text;
+      }
+      return s(or(name, get(c, "code", "")));
     }
     if (m.containsKey("code") && m.containsKey("system") && !m.containsKey("value")) {
       return s(or(codes.get(m.get("code")), m.get("display"), m.get("code")));
@@ -1890,6 +2363,16 @@ final class Fhir {
     if (m.containsKey("display") || m.containsKey("reference")) {
       return s(or(m.get("display"), get(m, "reference", "")));
     }
+    Set<String> plainKeys = new HashSet<>();
+    for (String k : m.keySet()) {
+      if (!k.startsWith("_") && !k.equals("id") && !k.equals("extension")) {
+        plainKeys.add(k);
+      }
+    }
+    if (m.get("identifier") instanceof Map && Set.of("type", "identifier").containsAll(plainKeys)) {
+      // a reference by identifier alone: the kind of record and its identifier
+      return strip((m.get("type") instanceof String ? humanize((String) m.get("type")) : "") + " " + fmt(m.get("identifier"), codes));
+    }
     if (m.containsKey("family") || m.containsKey("given")) {
       if (T(m.get("text"))) {
         return s(m.get("text"));
@@ -1900,20 +2383,32 @@ final class Fhir {
       parts.addAll(list(m, "suffix"));
       return joinTruthyObj(" ", parts);
     }
+    Set<String> akeys = new HashSet<>();
+    for (String k : m.keySet()) {
+      akeys.add(sub("^_+", "", k));
+    }
     boolean addr = false;
     for (String k : List.of("line", "city", "district", "postalCode")) {
-      if (m.containsKey(k)) {
+      if (akeys.contains(k)) {
         addr = true;
       }
     }
-    if (addr || (ADDRESS_KEYS.containsAll(m.keySet()) && (m.get("text") instanceof String || m.containsKey("country") || m.containsKey("state")))) {
+    if (addr || (ADDRESS_KEYS.containsAll(akeys) && (m.get("text") instanceof String || akeys.contains("country") || akeys.contains("state")))) {
+      // an Address; a part may be given only by an extension on it (_state: a region code), and its use alone is no address
       if (T(m.get("text"))) {
         return s(m.get("text"));
       }
-      List<Object> parts = new ArrayList<>(list(m, "line"));
+      List<Object> parts = new ArrayList<>();
+      for (Object x : list(m, "line")) {
+        if (x instanceof String) {
+          parts.add(x);
+        }
+      }
       for (String k : List.of("city", "district", "state", "postalCode", "country")) {
         if (m.get(k) instanceof String) {
           parts.add(or(codes.get(m.get(k)), m.get(k)));
+        } else if (m.get("_" + k) instanceof Map) {
+          parts.add(fmt(get(m.get("_" + k), "extension"), codes));
         }
       }
       return joinTruthyObj(", ", parts);
@@ -1968,7 +2463,11 @@ final class Fhir {
         continue;
       }
       Object x = en.getValue();
-      parts.add(x instanceof Boolean ? humanize(sub("Boolean$", "", k)) + ": " + fmt(x) : fmt(x, codes));
+      String f = x instanceof Boolean ? humanize(sub("Boolean$", "", k)) + ": " + fmt(x) : fmt(x, codes);
+      // parts of one value that read the same, as a section's narrative and its empty reason, are said once
+      if (!parts.contains(f)) {
+        parts.add(f);
+      }
     }
     return clip(joinTruthy(", ", parts));
   }
@@ -1988,11 +2487,12 @@ final class Fhir {
     }
   }
 
-  /** The text of an attachment holding text, else where it is, else its content type and size. */
+  /** The text of an attachment holding plain text, else where it is, else its content type and size. */
   static String attachmentText(Map<String, Object> v) {
     String data = v.get("data") instanceof String ? (String) v.get("data") : "";
     String kind = v.get("contentType") instanceof String ? (String) v.get("contentType") : "";
-    if (!data.isEmpty() && match("text/|application/(?:[\\w.+-]*[+/])?(?:json|xml|markdown)\\b", kind) != null) {
+    // text to read, not a document's markup (a CDA document is XML) or structured data
+    if (!data.isEmpty() && match("text/(?:plain|markdown)\\b|application/markdown\\b", kind) != null) {
       byte[] raw = b64decode(data);
       String text = "";
       if (raw != null) {
@@ -2003,6 +2503,7 @@ final class Fhir {
           text = "";
         }
       }
+      text = kind.contains("markdown") ? str(plain(text)) : text;
       if (!strip(text).isEmpty()) {
         return clip(strip(sub("\\s+", " ", text)));
       }
@@ -2019,7 +2520,11 @@ final class Fhir {
   }
 
   static String clip(String text) {
-    return len(text) <= 200 ? text : rpartitionHead(slice(text, 0, 200)) + " ...";
+    return clip(text, 200);
+  }
+
+  static String clip(String text, int most) {
+    return len(text) <= most ? text : rpartitionHead(slice(text, 0, most)) + " ...";
   }
 
   /** Example values for the data table, saying when there are more than it lists; repetitions are set apart more than the parts of one. */
@@ -2076,8 +2581,18 @@ final class Fhir {
         } else {
           repValues(x, out);
         }
-      } else if (T(x.get("path")) && T(formValues(x))) {
-        out.putIfAbsent(str(x.get("path")), formValues(x));
+      } else if (T(x.get("path")) && (T(formValues(x)) || T(x.get("exs")) || T(x.get("ex")))) {
+        // a repetition holds one of the group's items, so its first values are empty when an earlier item lost its own
+        Object fv = formValues(x);
+        out.putIfAbsent(str(x.get("path")), T(fv) ? fv : T(x.get("exs")) ? x.get("exs") : listOf(x.get("ex")));
+      } else if (T(x.get("path")) && T(x.get("exfix"))) {
+        List<Object> fixedVals = new ArrayList<>();
+        for (Object v : list(x, "values")) {
+          if (str(v).startsWith("Fixed: ") && fixedVals.isEmpty()) {
+            fixedVals.add(str(v).substring(7));
+          }
+        }
+        out.putIfAbsent(str(x.get("path")), fixedVals);
       }
     }
   }

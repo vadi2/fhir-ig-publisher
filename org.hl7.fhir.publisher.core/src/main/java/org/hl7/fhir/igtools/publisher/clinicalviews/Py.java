@@ -174,6 +174,16 @@ final class Py {
   }
 
   /** d.get(k) on a dict; None for anything else (where Python would have raised, the data is not FHIR). */
+  /** A constant set that answers false for null, as a Python set does for None, in place of throwing. */
+  static <T> java.util.Set<T> nullSafe(java.util.Set<T> s) {
+    return java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(s));
+  }
+
+  /** A constant map that answers null for a null key, as a Python dict does for None, in place of throwing. */
+  static <K0, V> Map<K0, V> nullSafe(Map<K0, V> m) {
+    return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(m));
+  }
+
   static Object get(Object m, String k) {
     return m instanceof Map ? ((Map<String, Object>) m).get(k) : null;
   }
