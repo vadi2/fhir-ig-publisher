@@ -31,6 +31,12 @@ final class Profile {
   List<Map<String, Object>> els;
   final Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
   final Set<Object> diff = new LinkedHashSet<>();
+  // elements the profile itself binds
+  final Set<Object> diffBound = new LinkedHashSet<>();
+  // and those it fixes itself, not by a pattern on the element they slice (unslicedFixes)
+  final Set<Object> diffFixed = new LinkedHashSet<>();
+  final Map<Object, List<String>> obligations;
+  final boolean document;
   // in a profile without Must Support, what it constrains: not an element whose only change is its documentation
   final Set<Object> constrained = new LinkedHashSet<>();
   final Map<String, List<Map<String, Object>>> kids = new HashMap<>();
@@ -63,12 +69,30 @@ final class Profile {
     this.pid = pid;
     this.cfg = cfg;
     this.sd = T(sdIn) ? sdIn : build.sd(pid);
-    this.els = maps(getm(sd, "snapshot"), "element");
+    // an element with a SHALL or SHOULD obligation is supported as a Must Support one is
+    this.obligations = obligations(sd);
+    this.els = new ArrayList<>();
+    int i = 0;
+    for (Map<String, Object> e : unslicedFixes(maps(getm(sd, "snapshot"), "element"), elements(sd, "differential"))) {
+      if (i++ > 0 && !T(e.get("mustSupport")) && obligations.getOrDefault(e.get("id"), List.of()).stream().anyMatch(Fhir::supporting)) {
+        e = new LinkedHashMap<>(e);
+        e.put("mustSupport", true);
+      }
+      els.add(e);
+    }
     for (Map<String, Object> e : els) {
       byId.put((String) e.get("id"), e);
     }
+    Map<String, Object> btype = byId.getOrDefault("Bundle.type", EMPTY);
+    this.document = eq(sd.get("type"), "Bundle") && in(or(btype.get("fixedCode"), btype.get("patternCode")), List.of("document", "collection"));
     for (Map<String, Object> e : elements(sd, "differential")) {
       diff.add(e.get("id"));
+      if (T(get(or(e.get("binding"), EMPTY), "valueSet"))) {
+        diffBound.add(e.get("id"));
+      }
+      if (e.keySet().stream().anyMatch(k -> k.startsWith("fixed") || k.startsWith("pattern"))) {
+        diffFixed.add(e.get("id"));
+      }
       for (String k : e.keySet()) {
         String bare = k.startsWith("_") ? k.substring(1) : null;
         if (!DOC_KEYS.contains(k) && !(bare != null && DOC_KEYS.contains(bare)) && !List.of("id", "path", "sliceName").contains(k)) {
@@ -171,6 +195,7 @@ final class Profile {
   List<Map<String, Object>> children(String eid) {
     List<Map<String, Object>> out = new ArrayList<>();
     List<Map<String, Object>> later = new ArrayList<>();
+    Set<String> done = new HashSet<>();
     for (Map<String, Object> c : kidsOf(eid)) {
       if (isSlice(id(c))) {
         continue;
@@ -183,11 +208,24 @@ final class Profile {
           }
         }
         if (id(c).equals(eid + ".extension")) {
-          later = found;
+          // a snapshot may list the extension element twice: its slices once
+          for (Map<String, Object> x : found) {
+            if (!done.contains(id(x))) {
+              later.add(x);
+            }
+          }
+          for (Map<String, Object> x : found) {
+            done.add(id(x));
+          }
         } else {
           out.addAll(found);
         }
       } else {
+        List<String> ct = later.isEmpty() || isTech(c) ? null : types(c);
+        if (ct != null && (ct.isEmpty() || ct.equals(List.of("BackboneElement")) || ct.equals(List.of("Element")))) {
+          out.addAll(later);
+          later = new ArrayList<>();
+        }
         out.add(c);
       }
     }
@@ -217,6 +255,15 @@ final class Profile {
     return false;
   }
 
+  /** An element only systems use (isTechnical), and in a document or collection Bundle an entry's link, search, request and response. */
+  boolean technical(Map<String, Object> e) {
+    if (isTechnical(e)) {
+      return true;
+    }
+    List<String> p = split(str(e.get("path")), ".");
+    return document && p.size() > 2 && p.get(0).equals("Bundle") && p.get(1).equals("entry") && List.of("link", "search", "request", "response").contains(p.get(2));
+  }
+
   private boolean isVisible(Map<String, Object> e) {
     String eid = id(e);
     if (prohibited(e)) {
@@ -229,7 +276,7 @@ final class Profile {
       return true;
     }
     // Key elements leave out what only systems use, even when supported or mandatory
-    if (!everything && isTechnical(e)) {
+    if (!everything && technical(e)) {
       boolean shown = false;
       for (Object x : show) {
         String xs = str(x);
@@ -244,6 +291,10 @@ final class Profile {
     }
     if ((T(e.get("mustSupport")) || msUnder.contains(eid)) && !List.of("extension", "modifierExtension").contains(last(eid, "."))) {
       return true;
+    }
+    // and All elements leave it out unless mandatory, as a Bundle entry's optional full URL
+    if (everything && technical(e) && !isTech(e) && num(e, "min", 0) < 1 && !show.contains(eid)) {
+      return false;
     }
     String path = (String) e.get("path");
     List<String> segs = split(path, ".");
@@ -264,6 +315,12 @@ final class Profile {
     }
     Map<String, Object> par = byId.get(parentId(eid));
     if (isSlice(eid) && par != null && par != els.get(0) && visible(par)) {
+      return true;
+    }
+    // an extension slice's parent is the hidden extension element: what counts is the element it extends
+    Map<String, Object> owner = par != null && isTech(par) && (str(par.get("path")).endsWith(".extension") || str(par.get("path")).endsWith(".modifierExtension"))
+      ? byId.get(parentId(id(par))) : null;
+    if (isSlice(eid) && owner != null && owner != els.get(0) && visible(owner)) {
       return true;
     }
     if (!isSlice(eid) && par != null && par != els.get(0)) {
@@ -386,6 +443,7 @@ final class Profile {
       used.add(anc);
       anc = parentId(anc);
     }
+    datatypeParts(e);
     // a drawn element shows its mandatory slices too
     List<Map<String, Object>> slices = new ArrayList<>();
     for (Map<String, Object> c : kidsOf(eid)) {
@@ -395,6 +453,8 @@ final class Profile {
     }
     List<String> rest = new ArrayList<>();
     Set<Object> taken = new HashSet<>();
+    List<String> allowed = new ArrayList<>();
+    boolean restMs = false;
     if (eid.endsWith("[x]")) {
       // a drawn choice shows the type slices the profile itself constrains, such as one with a pattern
       List<Map<String, Object>> kept = new ArrayList<>();
@@ -404,15 +464,21 @@ final class Profile {
         }
       }
       slices = kept;
-      boolean anyMs = false;
       for (Map<String, Object> c : slices) {
-        anyMs |= T(c.get("mustSupport"));
         for (Map<String, Object> k : maps(c, "type")) {
           taken.add(k.get("code"));
         }
       }
-      // the types no slice takes; a profile that supports some type slices lists the others in All elements only,
-      // unless the choice itself is supported with no type singled out, or the type is
+      // the types no slice takes, in All elements only unless the choice itself is supported with no type singled out, or the type is;
+      // none when the slicing is closed (but those of hidden type slices) or a required type slice fills a choice of one
+      List<Map<String, Object>> own = new ArrayList<>();
+      for (Map<String, Object> c : kidsOf(eid)) {
+        if (isSlice(id(c)) && !prohibited(c)) {
+          own.add(c);
+        }
+      }
+      boolean closed = eq(get(or(e.get("slicing"), EMPTY), "rules"), "closed");
+      boolean full = eq(e.get("max"), "1") && own.stream().anyMatch(c -> min1(c));
       String tms = "http://hl7.org/fhir/StructureDefinition/elementdefinition-type-must-support";
       Set<Object> flagged = new HashSet<>();
       Set<Object> supportedTypes = new HashSet<>();
@@ -426,12 +492,46 @@ final class Profile {
           }
         }
       }
+      Set<Object> ownTypes = new HashSet<>();
+      for (Map<String, Object> c : own) {
+        for (Map<String, Object> k : maps(c, "type")) {
+          ownTypes.add(k.get("code"));
+        }
+      }
       for (String t : types(e)) {
-        if (!slices.isEmpty() && !taken.contains(t)
-          && (everything || !anyMs || T(e.get("mustSupport")) && (flagged.isEmpty() || supportedTypes.contains(t)))) {
+        if (!closed || ownTypes.contains(t)) {
+          allowed.add(t);
+        }
+      }
+      for (String t : allowed) {
+        if (!slices.isEmpty() && !taken.contains(t) && !full
+          && (everything || T(e.get("mustSupport")) && (flagged.isEmpty() || supportedTypes.contains(t)))) {
           rest.add(t);
         }
       }
+      // a type listed with them that has a type slice of its own, such as one narrowing the targets, is that slice
+      List<Map<String, Object>> typed = new ArrayList<>();
+      for (Map<String, Object> c : kidsOf(eid)) {
+        if (isSlice(id(c)) && !slices.contains(c) && !prohibited(c) && !hide.contains(id(c)) && types(c).size() == 1 && rest.contains(types(c).get(0))
+          && !plainTypeSlice(c, e)) {
+          typed.add(c);
+        }
+      }
+      if (!typed.isEmpty()) {
+        List<Map<String, Object>> both = new ArrayList<>();
+        for (Map<String, Object> c : kidsOf(eid)) {
+          if (slices.contains(c) || typed.contains(c)) {
+            both.add(c);
+          }
+        }
+        slices = both;
+        Set<String> gone = new HashSet<>();
+        for (Map<String, Object> c : typed) {
+          gone.add(types(c).get(0));
+        }
+        rest.removeIf(gone::contains);
+      }
+      restMs = T(e.get("mustSupport")) && (flagged.isEmpty() || rest.stream().anyMatch(supportedTypes::contains));
     }
     if (eid.endsWith("[x]") && slices.size() == 1 && rest.isEmpty()) {
       Map<String, Object> one = slices.get(0);
@@ -440,15 +540,18 @@ final class Profile {
       n.put("card", Math.max((long) num(e, "min", 0), (long) num(one, "min", 0)) + ".." + str(e.get("max")));
       if (T(e.get("mustSupport"))) {
         n.put("ms", true);
+        if (T(obligations.get(eid)) && !T(n.get("obl"))) {
+          n.put("obl", new ArrayList<>(obligations.get(eid)));
+        }
       }
       // the field is the choice: its own name, and the other types it allows when the slice does not rule them out
-      if (!labels.containsKey(id(one)) && !T(one.get("label")) && T(typeSliceLabel(rpartition(id(one), ".")[2], one))) {
+      if (!labels.containsKey(id(one)) && !labelLike(one.get("label")) && T(typeSliceLabel(rpartition(id(one), ".")[2], one))) {
         n.put("label", label(e));
       }
       if (num(one, "min", 0) < 1) {
-        for (String t : types(e)) {
+        for (String t : allowed) {
           if (!taken.contains(t)) {
-            n.put("typeText", typeText(types(e)));
+            n.put("typeText", typeText(allowed));
             break;
           }
         }
@@ -501,11 +604,10 @@ final class Profile {
     List<String> types = types(e);
     if (eid.endsWith("[x]") || isSlice(eid) && parentId(eid).endsWith("[x]")) {
       // a choice or type slice whose types hold no code has no binding, and a type slice carries the choice's binding when it has none
-      Object whole = isSlice(eid) ? get(or(byId.get(parentId(eid)), new LinkedHashMap<>()), "binding") : null;
       if (!bindable(types)) {
         e = with(e, "binding", null);
-      } else if (T(whole) && !T(get(or(e.get("binding"), new LinkedHashMap<>()), "valueSet"))) {
-        e = with(e, "binding", whole);
+      } else if (isSlice(eid)) {
+        e = with(e, "binding", typeBinding(byIdOr(parentId(eid)), e));
       }
     }
     List<Map<String, Object>> sub = types.equals(List.of("Extension")) && slices.isEmpty() ? complexExtension(e) : null;
@@ -583,9 +685,14 @@ final class Profile {
           sub.add(node(id(c)));
         }
       }
-      // the concept's own supported parts, such as its text, stay beside the codings
+      Map<String, Object> coding = byId.get(eid + ".coding");
+      if (everything && !eq(get(or(coding.get("slicing"), EMPTY), "rules"), "closed")) {
+        // in All elements, the codings no slice takes are one field after the slices
+        sub.add(otherPart(T(get(or(coding.get("binding"), EMPTY), "valueSet")) ? coding : with(coding, "binding", e.get("binding"))));
+      }
+      // the concept's own supported parts, such as its text, stay beside the codings, and all of them in All elements
       for (Map<String, Object> c : children(eid)) {
-        if (!id(c).equals(eid + ".coding") && visible(c) && supported(c) && !extOnlyMs(c)) {
+        if (!id(c).equals(eid + ".coding") && visible(c) && (everything || supported(c)) && !extOnlyMs(c)) {
           Map<String, Object> cn = node(id(c));
           sub.add(cn);
           if (!T(cn.get("children"))) {
@@ -599,14 +706,43 @@ final class Profile {
       n = base(e, "group");
       n.put("children", sub);
       Map<String, Object> own = M(e.get("binding"));
-      if (!cslices.isEmpty() && own != null && T(own.get("valueSet"))) {
+      String whole = split(str(or(get(or(own, EMPTY), "valueSet"), "")), "|").get(0);
+      // a value set a coding slice binds as firmly already says it
+      boolean said = false;
+      if (T(whole)) {
+        for (Map<String, Object> c : cslices) {
+          Object bd = or(c.get("binding"), get(byIdOr(id(c) + ".code"), "binding"), EMPTY);
+          if (split(str(or(get(bd, "valueSet"), "")), "|").get(0).equals(whole)
+            && STRICT.indexOf(str(get(bd, "strength", "example"))) <= STRICT.indexOf(str(get(own, "strength", "example")))) {
+            said = true;
+            break;
+          }
+        }
+      }
+      if (!cslices.isEmpty() && T(whole) && !said) {
         // the codings are split out, but the concept as a whole keeps its own binding
         Map<String, Object> t = new LinkedHashMap<>();
         addBinding(t, own, null, null);
         n.put("vs", t.get("vs"));
       }
+      Map<String, Object> coding = !cslices.isEmpty() ? byId.get(eid + ".coding") : null;
+      if (coding != null && min1(coding) && num(or(coding.get("base"), EMPTY), "min", 0) < 1) {
+        // the codings split out are each optional, but one must be given
+        ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add("Requires: " + label(coding));
+      }
     } else if (!slices.isEmpty()) {
       n = base(e, "group");
+      // the slices that must be given make the element itself required, whatever its own minimum says
+      long need = 0;
+      for (Map<String, Object> c : kidsOf(eid)) {
+        if (isSlice(id(c)) && !eq(c.get("max"), "0")) {
+          need += (long) num(c, "min", 0);
+        }
+      }
+      String most = str(get(e, "max", "*"));
+      if (need > num(e, "min", 0) && (most.equals("*") || need <= Long.parseLong(most))) {
+        n.put("card", need + ".." + most);
+      }
       if (!eid.endsWith("[x]")) {
         slicedInfo(n, e);
       }
@@ -640,6 +776,14 @@ final class Profile {
         }
         ks = shownKs;
       }
+      Map<String, Object> other = null;
+      if (restParts && datatype && !eid.endsWith("[x]")) {
+        // the repetitions no slice takes are one field of their own after the slices, not loose parts such as a lone assigner
+        ks = new ArrayList<>();
+        other = otherPart(e);
+        n.remove("vs");
+        n.remove("target");
+      }
       for (Map<String, Object> s : slices) {
         Map<String, Object> sn = node(id(s));
         // a slice named like one of the element's parts takes the element's name too, e.g. Query entity beside Query
@@ -658,26 +802,88 @@ final class Profile {
             }
           }
         }
-        if (fixedOne && (st.isEmpty() || st.equals(List.of("BackboneElement")) || st.equals(List.of("Element")))) {
-          // a slice of parts whose one part shown is its fixed code is one row
+        boolean plainSlice = st.isEmpty() || st.equals(List.of("BackboneElement")) || st.equals(List.of("Element"));
+        if (fixedOne && plainSlice) {
+          List<Map<String, Object>> held = sliceContent(s, str(one.get(0).get("path")));
+          if (!held.isEmpty()) {
+            // a slice shown by its fixed code alone also shows what it holds, such as its value or person
+            List<Map<String, Object>> sk = new ArrayList<>();
+            sn.put("children", sk);
+            for (Map<String, Object> c : children(id(s))) {
+              if (id(c).equals(one.get(0).get("path"))) {
+                sk.add(one.get(0));
+              } else if (held.contains(c)) {
+                Map<String, Object> cn = node(id(c));
+                sk.add(cn);
+                if (!T(cn.get("children"))) {
+                  sk.addAll(leafExtensions(id(c), false));
+                }
+              }
+            }
+          } else {
+            // a slice of parts whose one part is its fixed code is one row
+            Map<String, Object> merged = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> en : one.get(0).entrySet()) {
+              if (!List.of("def", "ms", "collapsed").contains(en.getKey())) {
+                merged.put(en.getKey(), en.getValue());
+              }
+            }
+            for (String k : List.of("label", "card", "path", "desc", "def", "ms", "collapsed")) {
+              if (sn.containsKey(k)) {
+                merged.put(k, sn.get(k));
+              }
+            }
+            ks.add(merged);
+            continue;
+          }
+        }
+        if (one.size() == 1 && !T(one.get(0).get("children")) && eq(one.get(0).get("path"), id(s) + ".resource") && plainSlice) {
+          // a slice whose one part shown is the resource it holds, as a Bundle entry's, is one row: a link to that resource,
+          // described by the slice's own text, not the base text of every entry
+          Map<String, Object> core = coreElement(s);
+          Set<Object> entry = new HashSet<>(Arrays.asList(textKey(core.get("short")), textKey(core.get("definition"))));
+          Map<String, Object> ownT = new LinkedHashMap<>();
+          for (String k : List.of("desc", "def")) {
+            if (T(sn.get(k)) && !entry.contains(textKey(sn.get(k)))) {
+              ownT.put(k, sn.get(k));
+            }
+          }
+          Map<String, Object> held = one.get(0);
           Map<String, Object> merged = new LinkedHashMap<>();
-          for (Map.Entry<String, Object> en : one.get(0).entrySet()) {
-            if (!List.of("def", "ms", "collapsed").contains(en.getKey())) {
+          for (Map.Entry<String, Object> en : held.entrySet()) {
+            if (!List.of("label", "card", "path", "desc", "def", "ms", "collapsed").contains(en.getKey())) {
               merged.put(en.getKey(), en.getValue());
             }
           }
-          for (String k : List.of("label", "card", "path", "desc", "def", "ms", "collapsed")) {
+          for (String k : List.of("label", "card", "path", "ms", "collapsed")) {
             if (sn.containsKey(k)) {
               merged.put(k, sn.get(k));
             }
           }
-          ks.add(merged);
-          continue;
+          Map<String, Object> texts = new LinkedHashMap<>();
+          if (T(ownT.get("desc"))) {
+            texts = ownT;
+          } else {
+            texts.put("desc", get(held, "desc", ""));
+            texts.put("def", or(held.get("def"), ownT.get("def")));
+          }
+          for (Map.Entry<String, Object> en : texts.entrySet()) {
+            if (T(en.getValue()) || en.getKey().equals("desc")) {
+              merged.put(en.getKey(), en.getValue());
+            }
+          }
+          if (T(held.get("ms"))) {
+            merged.put("ms", true);
+          }
+          sn = merged;
         }
         ks.add(sn);
         if (!T(sn.get("children"))) {
           ks.addAll(leafExtensions(id(s), false));
         }
+      }
+      if (other != null) {
+        ks.add(other);
       }
       if (datatype && restParts) {
         ks.addAll(leafExtensions(eid, true));
@@ -685,10 +891,10 @@ final class Profile {
       n.put("children", ks);
       if (!rest.isEmpty()) {
         // the choice's types that no slice takes
-        ks.add(otherTypes(e, rest));
+        ks.add(otherTypes(e, rest, taken, restMs));
       }
     } else if (!types.isEmpty() && (LEAF_TYPES.contains(types.get(0)) || isLower(head(types.get(0), 1)) || resourceTypes(types)
-      || List.of("HumanName", "Address").contains(types.get(0)) && !partsSupported(eid)) && !expand.contains(eid)) {
+      || List.of("HumanName", "Address").contains(types.get(0)) && !partsSupported(eid, true)) && !expand.contains(eid)) {
       n = leaf(e);
       partNotes(n, e);
     } else {
@@ -700,17 +906,17 @@ final class Profile {
         }
       }
       for (Map<String, Object> c : children(eid)) {
-        if (!prohibited(c) && !isTech(c) && !isSlice(id(c)) && !hide.contains(id(c)) && (everything || !isTechnical(c))) {
+        if (!prohibited(c) && !isTech(c) && !isSlice(id(c)) && !hide.contains(id(c)) && (everything || !technical(c))) {
           plainKids.add(c);
         }
       }
       if (ks.isEmpty()) {
-        // an element shown without visible parts: show what it must contain, or else everything it can;
-        // a Bundle entry shown for its technical full URL alone shows the resource it holds
+        // an element shown without visible parts: show what it must contain, or the resource it holds (a Bundle entry),
+        // or else everything it can; a Bundle entry shown for its technical full URL alone shows the resource it holds
         boolean tech = false;
         if (!everything) {
           for (Map<String, Object> c : children(eid)) {
-            if (isTechnical(c) && (T(c.get("mustSupport")) || msUnder.contains(id(c)) || min1(c))) {
+            if (technical(c) && (T(c.get("mustSupport")) || msUnder.contains(id(c)) || min1(c))) {
               tech = true;
               break;
             }
@@ -719,6 +925,13 @@ final class Profile {
         for (Map<String, Object> c : plainKids) {
           if (min1(c)) {
             ks.add(c);
+          }
+        }
+        if (ks.isEmpty()) {
+          for (Map<String, Object> c : plainKids) {
+            if (resourceTypes(types(c))) {
+              ks.add(c);
+            }
           }
         }
         if (ks.isEmpty()) {
@@ -786,18 +999,17 @@ final class Profile {
     String whole = null;
     if (T(n.get("children")) && T(example) && (first1.equals(List.of("Timing")) || first1.equals(List.of("Dosage")) || eid.endsWith(".repeat"))) {
       List<Object> vals = resolve(listOf(example), pathSegs(eid), root(eid));
+      // each repetition's summary, e.g. each dosage of a dose that changes over time
       List<String> ws = new ArrayList<>();
-      for (Object v : Py.head(vals, 1)) {
+      for (Object v : Py.head(vals, MAX_VALUES)) {
         String f = fmt(eid.endsWith(".repeat") ? dict("repeat", v) : v);
         if (T(f)) {
           ws.add(f);
         }
       }
-      whole = String.join(", ", dedupe(ws));
+      whole = String.join(SEP, dedupe(ws));
     }
-    if (T(whole)) {
-      n.put("ex", whole);
-    } else if (T(n.get("children"))) {
+    if (T(n.get("children"))) {
       List<Object> reps = T(example) && eid.contains(".") ? resolve(listOf(example), pathSegs(eid), root(eid)) : new ArrayList<>();
       Map<String, Object> full = example;
       Set<String> wasUsed = used;
@@ -845,6 +1057,8 @@ final class Profile {
         // the form fills the group once for each repetition
         n.put("fill", fill);
         walkLeaves(n, c -> c.remove("fx"));
+      } else if (T(whole)) {
+        parts = new ArrayList<>(List.of(whole));
       } else {
         parts = new ArrayList<>();
         sep = ", ";
@@ -864,14 +1078,38 @@ final class Profile {
         if (!sliced.isEmpty()) {
           ks = sliced;
         }
+        int given = 0;
+        List<String> named = new ArrayList<>();
         for (Map<String, Object> c : ks) {
           Object first = ((List<Object>) or(c.get("exs"), listOf(c.get("ex")))).get(0);
+          List<String> fixedCode = new ArrayList<>();
+          for (Object x : list(c, "values")) {
+            if (str(x).startsWith("Fixed: ")) {
+              fixedCode.add(str(x).substring("Fixed: ".length()));
+            }
+          }
+          String cpath = str(get(c, "path", ""));
+          if (!T(first) && eq(c.get("type"), "coded") && fixedCode.size() == 1 && (cpath.endsWith(".code") || cpath.endsWith(".type"))
+            && fullmatch("[A-Z][a-z]+|\\S+\\s.*", fixedCode.get(0)) && !fullmatch("[\\d\\s]+", fixedCode.get(0))) {
+            // a code the profile fixes names what the values beside it are (systolic, 117 mmHg)
+            first = fixedCode.get(0);
+            given++;
+            named.add(fixedCode.get(0));
+          }
           // the address of a record, such as a Bundle entry's full URL, says nothing about it
           Matcher address = re("https?://\\S+/([A-Z][A-Za-z]+)/[A-Za-z0-9.-]{1,64}").matcher(T(first) ? str(first) : "");
           boolean isAddress = address.matches();
-          List<String> ts = types(byIdOr(str(get(c, "path", ""))));
+          List<String> ts = types(byIdOr(cpath));
           if (T(first) && !ts.isEmpty() && List.of("uri", "url").containsAll(ts)
             && (str(first).startsWith("urn:uuid:") || str(first).startsWith("urn:oid:") || isAddress && b.isResource(address.group(1)))) {
+            continue;
+          }
+          // nor does where a picture is, a generated identifier (urn:uuid), or a questionnaire item's link id and kind of answer;
+          // a related artifact's document is what it points to, so its address stays (Device described in GUDID:, https://...)
+          if (T(first) && ((ts.contains("Attachment") || eq(c.get("typeText"), "attachment")) && fullmatch("https?://\\S+", str(first))
+            && !cpath.endsWith(".relatedArtifact.document")
+            || fullmatch("urn:(?:uuid|oid):\\S+", str(first))
+            || byId.containsKey(eid + ".linkId") && (cpath.equals(eid + ".linkId") || cpath.equals(eid + ".type")))) {
             continue;
           }
           String baseSeg = split(rpartition(str(get(c, "path", "")), ".")[2], ":").get(0);
@@ -887,6 +1125,28 @@ final class Profile {
             }
           }
         }
+        if (parts.size() <= given) {
+          parts = new ArrayList<>(); // fixed codes alone say nothing of the example
+        }
+        // nor does a code's name that a value beside it starts with (Blood pressure cuff, adult size)
+        List<Object> kept = new ArrayList<>();
+        for (int i = 0; i < parts.size(); i++) {
+          String p = str(parts.get(i));
+          boolean drop = false;
+          if (named.contains(p)) {
+            Pattern starts = Pattern.compile(Pattern.quote(p) + "(?!\\w)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.UNICODE_CHARACTER_CLASS);
+            for (int j = 0; j < parts.size(); j++) {
+              if (j != i && starts.matcher(str(parts.get(j))).lookingAt()) {
+                drop = true;
+                break;
+              }
+            }
+          }
+          if (!drop) {
+            kept.add(parts.get(i));
+          }
+        }
+        parts = kept;
         Set<Object> listed = new HashSet<>();
         for (Map<String, Object> s : slices) {
           for (Map<String, Object> t : maps(s, "type")) {
@@ -901,6 +1161,17 @@ final class Profile {
           parts = new ArrayList<>(exampleValues(eid));
           sep = SEP;
         }
+      }
+      List<String> texts = new ArrayList<>();
+      for (Object r : reps) {
+        if (r instanceof Map && get(r, "text") instanceof String) {
+          texts.add(str(langText(r, "text")));
+        }
+      }
+      if (first1.equals(List.of("CodeableConcept")) && parts.size() == 1 && texts.size() == 1 && !casefold(str(parts.get(0))).contains(casefold(texts.get(0)))
+        && maps(n.get("children")).stream().noneMatch(c -> eq(c.get("path"), eid + ".text"))) {
+        // a concept's own wording, when no part of the group shows it
+        parts = new ArrayList<>(List.of(str(parts.get(0)) + " (" + texts.get(0) + ")"));
       }
       if (!parts.isEmpty()) {
         List<String> ps = new ArrayList<>();
@@ -927,7 +1198,7 @@ final class Profile {
     String url = cr[0];
     String target = cr[2];
     String path = str(e.get("path"));
-    if (T(e.get("copied")) || path.startsWith(target + ".") || path.equals(target)) {
+    if (T(e.get("copied")) || path.equals(target)) {
       return false;
     }
     Map<String, Object> base = or(b.sdByUrl(T(url) ? url : "http://hl7.org/fhir/StructureDefinition/" + split(target, ".").get(0)), sd);
@@ -960,7 +1231,100 @@ final class Profile {
       byId.put(id(c), c);
       kids.computeIfAbsent(parentId(id(c)), k -> new ArrayList<>()).add(c);
     }
+    if (path.startsWith(target + ".") && !everything) {
+      String outer = id(e).startsWith(target + ".") ? head(id(e), target.length()) : null;
+      for (Map<String, Object> c : copies) {
+        Map<String, Object> own = outer != null ? byId.get(outer + id(c).substring(id(e).length())) : null;
+        if (own != null && !T(own.get("copied")) && visible(own)) {
+          show.add(id(c));
+        }
+      }
+    }
     return true;
+  }
+
+  void datatypeParts(Map<String, Object> e) {
+    datatypeParts(e, 0);
+  }
+
+  /**
+   * Gives an element whose snapshot leaves out its datatype's parts a copy of them: those of the datatype profile its type names, whose
+   * constraints and Must Support apply to it, or for a structured datatype such as Dosage, drawn as a group, those of the datatype. The same
+   * for its parts that name a datatype profile, such as a link's identifier.
+   */
+  void datatypeParts(Map<String, Object> e, int depth) {
+    String eid = id(e);
+    List<String> types = types(e);
+    if (types.size() != 1 || types.get(0).equals("Extension") || T(e.get("contentReference")) || resourceTypes(types)) {
+      return;
+    }
+    if (kids.containsKey(eid)) {
+      for (Map<String, Object> c : depth < 2 ? new ArrayList<>(kids.get(eid)) : List.<Map<String, Object>>of()) {
+        datatypeParts(c, depth + 1);
+      }
+      return;
+    }
+    if (types.get(0).equals("Reference")) {
+      return;
+    }
+    List<String> profs = new ArrayList<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      for (Object p : list(t, "profile")) {
+        if (!str(p).startsWith("http://hl7.org/fhir/StructureDefinition/")) {
+          profs.add(split(str(p), "|").get(0));
+        }
+      }
+    }
+    profs = dedupe(profs);
+    Map<String, Object> own = profs.size() == 1 ? b.sdByUrl(profs.get(0)) : null;
+    Map<String, Object> dsd = T(own) ? own
+      : STRUCTURED.contains(types.get(0)) && profs.isEmpty() ? b.sdByUrl("http://hl7.org/fhir/StructureDefinition/" + types.get(0)) : null;
+    List<Map<String, Object>> des = dsd == null ? List.of() : maps(get(dsd, "snapshot", new LinkedHashMap<>()), "element");
+    if (des.isEmpty() || !T(own) && depth > 0) {
+      return;
+    }
+    String root = id(des.get(0));
+    String rootPath = str(des.get(0).get("path"));
+    Object fv = fixedValue(e);
+    List<Map<String, Object>> copies = new ArrayList<>();
+    for (Map<String, Object> x : des.subList(1, des.size())) {
+      if (!(id(x).startsWith(root + ".") || id(x).startsWith(root + ":"))) {
+        continue;
+      }
+      Map<String, Object> c = new LinkedHashMap<>();
+      for (Map.Entry<String, Object> en : x.entrySet()) {
+        String k = en.getKey();
+        if (!T(own) && k.equals("mustSupport")) {
+          continue;
+        }
+        // a value the element's own pattern gives a part stands over the datatype profile's
+        if ((k.startsWith("fixed") || k.startsWith("pattern")) && T(dig(fv, split(str(x.get("path")).substring(rootPath.length() + 1).replace("[x]", ""), ".")))) {
+          continue;
+        }
+        c.put(k, en.getValue());
+      }
+      c.put("id", eid + id(x).substring(root.length()));
+      c.put("path", str(e.get("path")) + str(x.get("path")).substring(root.length()));
+      c.put("copied", true);
+      copies.add(c);
+    }
+    List<Map<String, Object>> all = new ArrayList<>(els);
+    all.addAll(copies);
+    els = all;
+    for (Map<String, Object> c : copies) {
+      byId.put(id(c), c);
+      kids.computeIfAbsent(parentId(id(c)), k -> new ArrayList<>()).add(c);
+    }
+    if (T(own)) {
+      // the profile's supported parts and their containers, below the element itself
+      for (Map<String, Object> c : copies) {
+        String cur = parentId(id(c));
+        while (T(c.get("mustSupport")) && (cur.startsWith(eid + ".") || cur.startsWith(eid + ":"))) {
+          msUnder.add(cur);
+          cur = parentId(cur);
+        }
+      }
+    }
   }
 
   private boolean anyVisible(List<Map<String, Object>> cs) {
@@ -1024,7 +1388,7 @@ final class Profile {
       }
       for (Map<String, Object> c : group.subList(1, group.size())) {
         Map<String, Object> x = byId.get(c.get("path"));
-        if (x == null || labels.containsKey(c.get("path")) || T(x.get("label"))) {
+        if (x == null || labels.containsKey(c.get("path")) || labelLike(x.get("label"))) {
           continue;
         }
         Object title = extTitle(x);
@@ -1060,7 +1424,67 @@ final class Profile {
           }
         }
       }
+      // those no text of their own tells apart are told apart by where they hang
+      List<Map<String, Object>> still = new ArrayList<>();
+      for (Map<String, Object> c : group) {
+        if (labelKey(str(c.get("label"))).equals(labelKey(str(group.get(0).get("label"))))) {
+          still.add(c);
+        }
+      }
+      for (Map<String, Object> c : still.size() > 1 ? still : List.<Map<String, Object>>of()) {
+        String tail = hungOn(c, still);
+        if (T(tail) && !labels.containsKey(c.get("path")) && !taken.contains(labelKey(str(c.get("label")) + " (" + tail + ")"))) {
+          c.put("label", str(c.get("label")) + " (" + tail + ")");
+          taken.add(labelKey(str(c.get("label"))));
+        }
+      }
     }
+  }
+
+  /**
+   * What tells a node apart from others of its name by where it hangs: the slice or element it is drawn from (view type in
+   * orderDetail:viewType.extension:orderDetailType), or being an extension beside an element of the name; null when nothing does.
+   */
+  String hungOn(Map<String, Object> c, List<Map<String, Object>> group) {
+    List<String> own = split(str(or(c.get("path"), "")), ".");
+    List<List<String>> others = new ArrayList<>();
+    for (Map<String, Object> o : group) {
+      if (o != c && T(o.get("path"))) {
+        others.add(split(str(o.get("path")), "."));
+      }
+    }
+    if (others.isEmpty() || own.size() < 2) {
+      return null;
+    }
+    int k = own.size();
+    for (int i = 0; i < own.size(); i++) {
+      final int fi = i;
+      if (others.stream().anyMatch(p -> p.size() <= fi || !p.get(fi).equals(own.get(fi)))) {
+        k = i;
+        break;
+      }
+    }
+    if (k >= own.size()) {
+      return null;
+    }
+    String seg = own.get(k);
+    if (k == own.size() - 1) {
+      java.util.function.Predicate<List<String>> ext = segs -> List.of("extension", "modifierExtension").contains(split(segs.get(segs.size() - 1), ":").get(0));
+      return ext.test(own) && !others.stream().allMatch(ext) ? "extension" : null;
+    }
+    // a remainder of the slices beside it is the element itself
+    final int fk = k;
+    if (!seg.contains(":") && others.stream().anyMatch(p -> p.size() > fk && split(p.get(fk), ":").get(0).equals(seg))) {
+      return null;
+    }
+    Map<String, Object> e = byId.get(String.join(".", own.subList(0, k + 1)));
+    String label = T(e) ? str(label(e)) : humanize(T(partition(seg, ":")[2]) ? partition(seg, ":")[2] : seg);
+    // a choice's type slice named by its type is told by the type alone: Value uncertainty (range), not (value (range))
+    String words = T(e) ? typeSliceWords(seg, e) : null;
+    if (T(words) && labelKey(label).equals(labelKey(typeSliceLabel(seg, e)))) {
+      return words;
+    }
+    return isLower(Py.from(Py.head(label, 2), 1)) ? lower(head(label, 1)) + from(label, 1) : label;
   }
 
   private Object extTitle(Map<String, Object> x) {
@@ -1123,7 +1547,42 @@ final class Profile {
   }
 
   /** One field for the types of a choice that no type slice takes, e.g. Deceased (yes / no) beside a dateTime slice. */
-  Map<String, Object> otherTypes(Map<String, Object> e, List<String> rest) {
+  /** True when a binding binds one of these types: a units value set a quantity, any other a coded or text type. */
+  boolean fits(Object binding, List<String> types) {
+    boolean units = b.unitsOnly(binding);
+    for (String t : types) {
+      if (units ? eq(TYPE_MAP.get(t), "quantity") && !t.equals("Money") : bindable(List.of(t)) && !eq(TYPE_MAP.get(t), "quantity")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The binding of a choice's type slice: the profile's own, on the slice or else on the choice, wins over one it inherits, and a type slice
+   * without one carries the choice's.
+   */
+  Object typeBinding(Map<String, Object> choice, Map<String, Object> ts) {
+    Map<String, Object> whole = M(or(choice.get("binding"), new LinkedHashMap<>()));
+    Map<String, Object> mine = M(or(ts.get("binding"), new LinkedHashMap<>()));
+    List<String> codes = new ArrayList<>();
+    for (Map<String, Object> t : maps(ts, "type")) {
+      codes.add(str(t.get("code")));
+    }
+    if (T(whole.get("valueSet")) && !fits(whole, codes)) {
+      whole = new LinkedHashMap<>();
+    }
+    if (!T(whole.get("valueSet")) || diffBound.contains(ts.get("id")) || T(mine.get("valueSet")) && !diffBound.contains(choice.get("id"))) {
+      return T(mine.get("valueSet")) ? mine : T(whole) ? whole : null;
+    }
+    return whole;
+  }
+
+  /**
+   * One field for the types of a choice that no type slice takes, e.g. Deceased (yes / no) beside a dateTime slice, supported only when the
+   * choice is supported for them.
+   */
+  Map<String, Object> otherTypes(Map<String, Object> e, List<String> rest, Set<Object> taken, boolean ms) {
     Map<String, Object> held = example;
     if (!rest.contains(exampleType(id(e)))) {
       example = null;
@@ -1134,44 +1593,150 @@ final class Profile {
         ts.add(t);
       }
     }
-    Map<String, Object> n = leaf(with(e, "type", ts, "binding", bindable(rest) ? e.get("binding") : null));
+    Map<String, Object> n = leaf(with(e, "type", ts, "binding", fits(e.get("binding"), rest) ? e.get("binding") : null));
     example = held;
-    List<String> words = new ArrayList<>();
-    for (String t : rest) {
-      words.add(typeWord(t));
+    if (!ms) {
+      n.remove("ms");
     }
-    words = dedupe(words);
+    // a type that reads as one a type slice takes, such as an instant beside a dateTime slice, is entered there
+    Set<String> said = new HashSet<>();
+    for (Object t : taken) {
+      said.add(typeWord(str(t)));
+    }
+    List<String> all = new ArrayList<>();
+    for (String t : rest) {
+      all.add(typeWord(t));
+    }
+    all = dedupe(all);
+    List<String> words = new ArrayList<>();
+    for (String w : all) {
+      if (!said.contains(w)) {
+        words.add(w);
+      }
+    }
+    if (words.isEmpty()) {
+      words = all;
+    }
+    if (T(n.get("typeText")) && !eq(n.get("typeText"), "any type")) {
+      List<String> tk = new ArrayList<>();
+      for (Object t : taken) {
+        tk.add(str(t));
+      }
+      Set<String> saidT = taken.isEmpty() ? new HashSet<>() : new HashSet<>(split(typeText(tk), " or "));
+      List<String> ws = new ArrayList<>();
+      for (String w : split(str(n.get("typeText")), " or ")) {
+        if (!saidT.contains(w)) {
+          ws.add(w);
+        }
+      }
+      n.put("typeText", String.join(" or ", ws.isEmpty() ? split(str(n.get("typeText")), " or ") : ws));
+    }
     n.put("labelType", words.size() == 1 ? words.get(0) : words.size() <= 3 ? String.join(" or ", words) : "other types");
     n.put("label", str(n.get("label")) + " (" + str(n.get("labelType")) + ")");
     n.put("card", "0.." + str(get(e, "max", "*")));
     return n;
   }
 
+  /** One field for the repetitions of an open-sliced datatype that no slice takes, e.g. Identifier (other). */
+  Map<String, Object> otherPart(Map<String, Object> e) {
+    Map<String, Object> held = example;
+    example = null;
+    Map<String, Object> n = leaf(e);
+    example = held;
+    partNotes(n, e);
+    n.put("labelType", "other");
+    n.put("label", str(n.get("label")) + " (other)");
+    n.put("card", "0.." + str(get(e, "max", "*")));
+    return n;
+  }
+
   /**
    * The parts of an element drawn as one field that the profile makes mandatory or supports, e.g. 'Requires: Start, End' on a period. A field
-   * holding supported parts is itself supported.
+   * holding supported parts is itself supported. Of a resource held inline, as a Bundle entry's, only the parts this profile itself constrains
+   * count: the rest are the held resource's own profile's.
    */
   void partNotes(Map<String, Object> n, Map<String, Object> e) {
+    String eid = id(e);
     List<String> ts = types(e);
-    if (ts.equals(List.of("Extension")) || ts.equals(List.of("Narrative"))) {
+    if (ts.equals(List.of("Narrative"))) {
       return;
     }
+    if (ts.equals(List.of("Extension"))) {
+      // an extension's value is the field: the parts of that value
+      List<String> cands = new ArrayList<>();
+      cands.add(eid + ".value[x]");
+      for (Map<String, Object> k : kidsOf(eid + ".value[x]")) {
+        if (isSlice(id(k)) && !eq(k.get("max"), "0")) {
+          cands.add(id(k));
+        }
+      }
+      String found = null;
+      for (String x : cands) {
+        if (!kidsOf(x).isEmpty() && byId.containsKey(x)) {
+          found = x;
+          break;
+        }
+      }
+      if (found == null) {
+        return;
+      }
+      eid = found;
+      ts = types(byId.get(eid));
+    }
+    boolean heldRes = resourceTypes(ts);
     List<Map<String, Object>> parts = new ArrayList<>();
-    for (Map<String, Object> c : kidsOf(id(e))) {
-      if (!isSlice(id(c)) && !isTech(c) && !prohibited(c) && !hide.contains(id(c))) {
+    for (Map<String, Object> c : kidsOf(eid)) {
+      if (!isSlice(id(c)) && !isTech(c) && !prohibited(c) && !hide.contains(id(c)) && (!heldRes || diff.contains(id(c)))) {
         parts.add(c);
       }
     }
+    // (not from a datatype profile, which supports parts of the field only where the field is)
     for (Map<String, Object> c : parts) {
-      if (T(c.get("mustSupport"))) {
+      if (T(c.get("mustSupport")) && !T(c.get("copied"))) {
         n.put("ms", true);
         break;
       }
     }
+    List<Object> values = list(n, "values");
+    for (Object v : values) {
+      if (str(v).startsWith("Fixed: ")) {
+        // nothing is left to enter in a field whose value is fixed
+        return;
+      }
+    }
+    String code = ts.size() == 1 ? ts.get(0) : null;
+    // the part that is the field's value itself, as a link's reference, and the parts a value shown on the field fills, as its type or unit
+    // (a part's value set lists what it may hold, not that it is given)
+    Set<Object> bound = new HashSet<>();
+    Object vs = or(n.get("vs"), new LinkedHashMap<>());
+    bound.add(get(vs, "on"));
+    for (Object a : list(vs, "also")) {
+      bound.add(get(a, "on"));
+    }
+    Set<String> filled = new HashSet<>(code != null && CARRIER_PARTS.containsKey(code) ? CARRIER_PARTS.get(code) : List.of());
+    for (Map<String, Object> c : parts) {
+      String h = humanize(lastPath(c));
+      if (!bound.contains(h) && values.stream().anyMatch(v -> str(v).startsWith(h + ": "))) {
+        filled.add(lastPath(c));
+      }
+    }
+    if (QUANTITY_TYPES.contains(code) && values.stream().anyMatch(v -> str(v).startsWith("Unit: ") || str(v).startsWith("Currency: "))) {
+      filled.addAll(List.of("unit", "code", "system"));
+    }
     List<Map<String, Object>> open = new ArrayList<>();
     for (Map<String, Object> c : parts) {
-      if (fixedValue(c) == null) {
+      if (fixedValue(c) == null && fixedPart(eid, lastPath(c)) == null && !filled.contains(lastPath(c))) {
         open.add(c);
+      }
+    }
+    Map<String, Object> coding = byId.get(eid + ".coding");
+    if (eq(code, "CodeableConcept") && coding != null && !prohibited(coding)) {
+      // the parts of a concept's codings, such as their display, past what picking a code fills in
+      for (Map<String, Object> c : kidsOf(id(coding))) {
+        if (!isSlice(id(c)) && !isTech(c) && !prohibited(c) && !hide.contains(id(c)) && fixedValue(c) == null
+          && !CARRIER_PARTS.get("Coding").contains(lastPath(c))) {
+          open.add(c);
+        }
       }
     }
     List<Map<String, Object>> need = new ArrayList<>();
@@ -1188,14 +1753,20 @@ final class Profile {
     }
     for (Object[] wc : new Object[][] {{"Requires", need}, {"Must support", ms}}) {
       List<Map<String, Object>> cs = (List<Map<String, Object>>) wc[1];
-      if (!cs.isEmpty()) {
-        List<String> ls = new ArrayList<>();
-        for (Map<String, Object> c : cs) {
-          ls.add(str(label(c)));
-        }
-        ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add(wc[0] + ": " + String.join(", ", ls));
+      // a quantity's unit is one part to a reader, its code and system included
+      List<String> names = new ArrayList<>();
+      for (Map<String, Object> c : cs) {
+        names.add(QUANTITY_TYPES.contains(code) && List.of("unit", "code", "system").contains(lastPath(c)) ? "Unit" : str(label(c)));
+      }
+      names = dedupe(names);
+      if (!names.isEmpty()) {
+        ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add(wc[0] + ": " + String.join(", ", names));
       }
     }
+  }
+
+  private static String lastPath(Map<String, Object> c) {
+    return rpartition(str(c.get("path")), ".")[2];
   }
 
   /** True when an element holds a resource inline (Bundle entry, contained, parameter) rather than a datatype. */
@@ -1209,6 +1780,113 @@ final class Profile {
       }
     }
     return true;
+  }
+
+  /** The texts of the resources and profiles an element holding a resource inline may hold: they say what that resource is, not what the element is for. */
+  Set<String> heldTexts(Map<String, Object> e) {
+    List<String> types = types(e);
+    Set<String> out = new HashSet<>();
+    if (!resourceTypes(types)) {
+      return out;
+    }
+    for (Map<String, Object> t : maps(e, "type")) {
+      if (!types.contains(t.get("code"))) {
+        continue;
+      }
+      List<Object> urls = new ArrayList<>();
+      urls.add("http://hl7.org/fhir/StructureDefinition/" + str(t.get("code")));
+      urls.addAll(list(t, "profile"));
+      for (Object url : urls) {
+        Map<String, Object> sd = or(b.sdByUrl(str(url)), new LinkedHashMap<>());
+        List<Map<String, Object>> es = maps(get(sd, "snapshot", new LinkedHashMap<>()), "element");
+        Map<String, Object> root = es.isEmpty() ? new LinkedHashMap<>() : es.get(0);
+        for (Object x : Arrays.asList(sd.get("title"), sd.get("name"), sd.get("description"), root.get("short"), root.get("definition"), b.titleFor(str(url)))) {
+          if (x instanceof String) {
+            out.add(textKey(x));
+          }
+        }
+      }
+    }
+    out.remove("");
+    return out;
+  }
+
+  boolean partsSupported(String eid, boolean own) {
+    if (!own) {
+      return partsSupported(eid);
+    }
+    List<String> under = new ArrayList<>();
+    if (msUnder.contains(eid)) {
+      for (Map<String, Object> d : els) {
+        if ((id(d).startsWith(eid + ".") || id(d).startsWith(eid + ":")) && (T(d.get("mustSupport")) || show.contains(id(d)))) {
+          under.add(id(d));
+        }
+      }
+    }
+    if (noMs) {
+      for (Object d : constrained) {
+        if (str(d).startsWith(eid + ".") || str(d).startsWith(eid + ":")) {
+          under.add(str(d));
+        }
+      }
+    }
+    for (String d : under) {
+      boolean ext = false;
+      for (String seg : split(d.substring(eid.length() + 1), ".")) {
+        if (List.of("extension", "modifierExtension").contains(split(seg, ":").get(0))) {
+          ext = true;
+        }
+      }
+      if (!ext) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The parts of slice s beside its fixed code (element shown): those the profile constrains, on this slice, on the sliced element or on its
+   * other slices, or else the mandatory ones, or else all it can hold.
+   */
+  List<Map<String, Object>> sliceContent(Map<String, Object> s, String shown) {
+    List<Map<String, Object>> plain = new ArrayList<>();
+    for (Map<String, Object> c : children(id(s))) {
+      if (!id(c).equals(shown) && !isSlice(id(c)) && !prohibited(c) && !isTech(c) && !hide.contains(id(c)) && (everything || !isTechnical(c))) {
+        plain.add(c);
+      }
+    }
+    String whole = parentId(id(s));
+    List<String> owners = new ArrayList<>();
+    owners.add(whole);
+    for (Map<String, Object> k : kidsOf(whole)) {
+      if (isSlice(id(k))) {
+        owners.add(id(k));
+      }
+    }
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (Map<String, Object> c : plain) {
+      String rel = id(c).substring(id(s).length());
+      boolean hit = false;
+      for (String o : owners) {
+        for (Object d : constrained) {
+          String ds = str(d);
+          if (ds.equals(o + rel) || ds.startsWith(o + rel + ".") || ds.startsWith(o + rel + ":")) {
+            hit = true;
+          }
+        }
+      }
+      if (hit) {
+        out.add(c);
+      }
+    }
+    if (out.isEmpty()) {
+      for (Map<String, Object> c : plain) {
+        if (min1(c)) {
+          out.add(c);
+        }
+      }
+    }
+    return out.isEmpty() ? plain : out;
   }
 
   /** True when the profile supports parts of an element, or constrains them in a profile without Must Support. */
@@ -1247,12 +1925,16 @@ final class Profile {
         }
       }
     }
-    if (!names.isEmpty()) {
-      n.put("target", String.join(" / ", dedupe(names)));
+    // under closed slicing no value is left to the element itself, so its slices give the targets
+    boolean closed = eq(get(or(e.get("slicing"), new LinkedHashMap<>()), "rules"), "closed");
+    if (!names.isEmpty() && !closed) {
+      n.put("target", b.targetText(dedupe(names)));
     }
     if (!types.isEmpty() && types.stream().allMatch(t -> t.equals("Reference"))) {
       n.put("type", "link");
-      n.putIfAbsent("target", "Any resource");
+      if (!closed) {
+        n.putIfAbsent("target", "Any resource");
+      }
     }
   }
 
@@ -1299,8 +1981,21 @@ final class Profile {
       List<String> anc = ancestors(xid, eid);
       boolean ok = true;
       for (String a : anc) {
-        if (eq(get(byIdOr(a), "max"), "0")) {
+        // not under a type slice of a type the choice no longer allows
+        if (eq(get(byIdOr(a), "max"), "0") || prohibited(byIdOr(a))) {
           ok = false;
+        }
+      }
+      // an extension inside a resource held inline, as a Bundle entry's, is that resource's own, unless this profile adds it
+      if (ok && !diff.contains(xid)) {
+        List<String> within = new ArrayList<>();
+        within.add(eid);
+        within.addAll(Py.tail(anc, 1));
+        for (String a : within) {
+          if (resourceTypes(types(byIdOr(a)))) {
+            ok = false;
+            break;
+          }
         }
       }
       for (String a : Py.tail(anc, 1)) {
@@ -1330,17 +2025,21 @@ final class Profile {
       if (T(n.get("card"))) {
         String stop = inside ? eid : parentId(eid);
         n.put("card", effectiveCard(xid, stop));
-        // under a repeating part it is also given per repetition, e.g. 1..1 per line
+        // under a repeating part it is also given per repetition, e.g. 1..1 per line, and under an optional one per
+        // occurrence, as a code required whenever a city is given
         String cur = xid;
         String rootId = id(els.get(0));
         while (T(parentId(cur)) && !parentId(cur).equals(stop) && !parentId(cur).equals(rootId)) {
           String par = parentId(cur);
-          if (!isSlice(cur) && !eq(get(byIdOr(par), "max", "1"), "1")) {
+          Map<String, Object> pe = byIdOr(par);
+          if (!isSlice(cur) && (!eq(get(pe, "max", "1"), "1") || num(pe, "min", 1) < 1 && min1(x))) {
             String each = effectiveCard(xid, par);
             if (!each.equals(n.get("card"))) {
-              String per = str(label(byId.get(par)));
+              String per = str(label(pe));
+              // a slice named as a proper noun keeps its case, as per Hebrew
+              boolean keep = !isLower(head(from(per, 1), 1)) || isSlice(par) && isUpper(head(str(get(pe, "sliceName", "")), 1));
               n.put("each", each);
-              n.put("per", isLower(head(from(per, 1), 1)) ? lower(head(per, 1)) + from(per, 1) : per);
+              n.put("per", keep ? per : lower(head(per, 1)) + from(per, 1));
             }
             break;
           }
@@ -1392,7 +2091,7 @@ final class Profile {
         german = false;
       }
     }
-    if (lower(label).contains(lower(owner)) || german) {
+    if (lower(label).contains(lower(owner)) || german || nativeName(x, ow, lw)) {
       return label;
     }
     int overlap = 0;
@@ -1417,6 +2116,64 @@ final class Profile {
     return owner + " " + (isLower(head(from(rest, 1), 1)) ? lower(head(rest, 1)) + from(rest, 1) : rest);
   }
 
+  /**
+   * Whether an extension on an element is named in the guide's own language, not English, so the element's English name is not put in front:
+   * its texts are in that language, or its profile's in a Romance one, and say its name but not the element's (Comunas on city), or the
+   * profile is German and neither its texts nor its definition's name say it (Strasse on line, an iso21090-ADXP-streetName).
+   */
+  boolean nativeName(Map<String, Object> x, List<String> ow, List<String> lw) {
+    String ownerId = parentId(parentId(id(x)));
+    if (List.of("value", "value[x]").contains(split(rpartition(ownerId, ".")[2], ":").get(0))) {
+      ownerId = rpartition(ownerId, ".")[0];
+    }
+    if (rpartition(ownerId, ".")[2].contains(":")) {
+      return false;
+    }
+    List<String> tx = new ArrayList<>();
+    tx.add(str(or(x.get("short"), "")));
+    tx.add(str(or(x.get("definition"), "")));
+    for (Object t : extTexts(x)) {
+      tx.add(str(t));
+    }
+    String texts = String.join(" ", tx);
+    Set<String> said = new HashSet<>();
+    for (String w : findall("\\w+", texts)) {
+      said.add(fold(w, false));
+      said.add(fold(w, true));
+    }
+    Set<String> names = new HashSet<>();
+    for (Map<String, Object> t : maps(x, "type")) {
+      for (Object p : list(t, "profile")) {
+        for (String w : splitName(rpartition(split(str(p), "|").get(0), "/")[2])) {
+          names.add(fold(w));
+        }
+      }
+    }
+    List<String> lng = new ArrayList<>();
+    for (String w : lw) {
+      if (len(w) > 3) {
+        lng.add(fold(w));
+      }
+    }
+    if (lng.isEmpty()) {
+      return false;
+    }
+    String profile = str(or(sd.get("title"), "")) + " " + str(or(sd.get("description"), ""));
+    if ((FOREIGN.matcher(texts).find() || ROMANCE.matcher(profile).find()) && said.containsAll(lng)
+      && ow.stream().noneMatch(w -> len(w) > 3 && said.contains(fold(w)))) {
+      return true;
+    }
+    if (!GERMAN.matcher(profile).find()) {
+      return false;
+    }
+    for (String w : lng) {
+      if (said.contains(w) || names.contains(w)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   List<String> ancestors(String eid, String stop) {
     List<String> chain = new ArrayList<>();
     String cur = eid;
@@ -1430,12 +2187,13 @@ final class Profile {
   Object label(Map<String, Object> e) {
     String eid = id(e);
     String lastSeg = last(eid, ".");
-    if (T(labels.get(eid)) || T(e.get("label"))) {
-      return or(labels.get(eid), e.get("label"));
+    if (T(labels.get(eid)) || labelLike(e.get("label"))) {
+      return T(labels.get(eid)) ? labels.get(eid) : strip(str(e.get("label")));
     }
     String typed = typeSliceLabel(lastSeg, e);
     if (T(typed) || !lastSeg.contains(":")) {
-      return words(acronyms(T(typed) ? typed : humanize(lastSeg), get(e, "short", "")), e);
+      String tc = typedChoice(lastSeg, e);
+      return words(acronyms(T(typed) ? typed : humanize(T(tc) ? tc : lastSeg), get(e, "short", "")), e);
     }
     return words(sliceLabel(e, split(lastSeg, ":").get(1)), e);
   }
@@ -1460,7 +2218,16 @@ final class Profile {
     }
     Map<String, String> cases = b.acronymCase();
     List<String> out = new ArrayList<>();
-    List<String> ws = split(label, " ");
+    Map<String, String> brands = b.brands();
+    List<String> ws = new ArrayList<>(split(label, " "));
+    // a name the guide writes run together after a letter, split by its capitals (IClaim as I claim), as it writes it (iClaim)
+    for (int k = 0; k < ws.size() - 1; k++) {
+      if (len(ws.get(k)) == 1 && brands.containsKey(fold(ws.get(k) + ws.get(k + 1))) && isAlpha(ws.get(k)) && isAlpha(ws.get(k + 1))) {
+        ws.set(k, brands.get(fold(ws.get(k) + ws.get(k + 1))));
+        ws.set(k + 1, "");
+      }
+    }
+    ws.removeIf(String::isEmpty);
     for (int i = 0; i < ws.size(); i++) {
       String w = ws.get(i);
       String k = fold(w);
@@ -1497,6 +2264,8 @@ final class Profile {
   String sliceLabel(Map<String, Object> e, String name) {
     List<String> words = splitName(name);
     String path = str(e.get("path"));
+    // a slice named for the guide's id prefix, as us-core, says nothing of its own
+    boolean bare = b.idPrefixes().contains(fold(name));
     if (words.size() > 1 && List.of("extension", "ext").contains(fold(words.get(words.size() - 1))) && (path.endsWith(".extension") || path.endsWith(".modifierExtension"))) {
       words = words.subList(0, words.size() - 1);
     }
@@ -1528,7 +2297,7 @@ final class Profile {
     }
     for (Object[] cd : shown) {
       Map<String, Object> c = M(cd[0]);
-      if (T(cd[1]) && fold(str(c.get("code"))).equals(fold(name))) {
+      if (T(cd[1]) && fold(str(c.get("code"))).equals(fold(name)) && labelLike(cd[1])) {
         String d = str(cd[1]);
         return sentence(eq(c.get("system"), "http://snomed.info/sct") ? sub(" \\([^()]*\\)$", "", d) : d, GERMAN.matcher(d).find());
       }
@@ -1659,6 +2428,48 @@ final class Profile {
       }
       odd.add(w);
     }
+    // and so is an English abbreviation whose word the texts do not say, as proc in docProc for 'País de procedencia del documento'
+    for (String w : words) {
+      String fw = fold(w);
+      if (ABBREVIATIONS.containsKey(fw) && !said.contains(fold(ABBREVIATIONS.get(fw))) && !fold(ABBREVIATIONS.get(fw)).equals(fw)) {
+        odd.add(fw);
+      }
+    }
+    // such a slice, or one named for the guide's prefix, takes the display of the one code it fixes (Survey for EscCat)
+    // in the slice name's script, its own among its siblings, and saying the name's longer words but the element's and resource's
+    List<Object[]> lone = new ArrayList<>();
+    for (Object[] cd : shown) {
+      if (T(cd[1])) {
+        lone.add(cd);
+      }
+    }
+    if ((!odd.isEmpty() || bare) && lone.size() == 1 && labelLike(lone.get(0)[1]) && search("[A-Za-z\u00c0-\u024f]", str(lone.get(0)[1]))) {
+      String d = str(lone.get(0)[1]);
+      Map<String, Object> c = M(lone.get(0)[0]);
+      Set<String> dw = new HashSet<>();
+      for (String x : findall("[" + LATIN + "]+", d)) {
+        dw.add(fold(x));
+      }
+      boolean says = true;
+      for (String w : ws) {
+        if (len(w) > 5 && !w.equals(ownName) && !w.equals(fold(str(get(sd, "type", "")))) && !dw.contains(w)) {
+          says = false;
+        }
+      }
+      boolean mine = true;
+      for (Map<String, Object> o : kidsOf(parentId(id(e)))) {
+        if (isSlice(id(o)) && !id(o).equals(id(e))) {
+          for (Map<String, Object> x : fixedCodings(o)) {
+            if (eq(x.get("system"), c.get("system")) && eq(x.get("code"), c.get("code"))) {
+              mine = false;
+            }
+          }
+        }
+      }
+      if (says && mine) {
+        return sentence(eq(c.get("system"), "http://snomed.info/sct") ? sub(" \\([^()]*\\)$", "", d) : d, GERMAN.matcher(d).find());
+      }
+    }
     if (!odd.isEmpty()) {
       Set<Object> taken = new HashSet<>();
       for (Map<String, Object> c : kidsOf(parentId(id(e)))) {
@@ -1667,7 +2478,18 @@ final class Profile {
           taken.add(get(or(extSd(c), new LinkedHashMap<>()), "title"));
         }
       }
-      for (Object text : Arrays.asList(title, shortS)) {
+      // or the resource type a slice by type holds, as Operation outcome for entry-oo
+      Set<Object> held = new LinkedHashSet<>();
+      for (Object d : list(get(or(sliced, EMPTY), "slicing", new LinkedHashMap<>()), "discriminator")) {
+        Object p = get(d, "path");
+        if (in(get(d, "type"), List.of("type", "profile")) && p instanceof String) {
+          for (Object t : list(byIdOr(id(e) + "." + p), "type")) {
+            held.add(get(t, "code"));
+          }
+        }
+      }
+      String typed = held.size() == 1 && !held.contains(null) ? humanize(str(held.iterator().next())) : null;
+      for (Object text : Arrays.asList(typed, title, shortS)) {
         if (nameLike(text, e) && !taken.contains(text)) {
           boolean all = true;
           for (String w : odd) {
@@ -1683,6 +2505,32 @@ final class Profile {
       }
     }
     return fallback;
+  }
+
+  /**
+   * The short of the coding slice that fixes a code, as the code's name when nothing else gives one; not a short that only repeats the coding's
+   * own, the slice name or the code.
+   */
+  String sliceShort(String eid, Object code) {
+    for (String base : List.of(eid, eid + ".concept")) {
+      Object plainShort = get(byIdOr(base + ".coding"), "short");
+      for (Map<String, Object> ce : kidsOf(base + ".coding")) {
+        if (!isSlice(id(ce)) || eq(ce.get("max"), "0")) {
+          continue;
+        }
+        Object fv = fixedValue(ce);
+        Object c = fv instanceof Map ? get(fv, "code") : fixedValue(byId.get(id(ce) + ".code"));
+        if (!eq(c, code)) {
+          continue;
+        }
+        Object sh = ce.get("short");
+        if (sh instanceof String && T(strip((String) sh)) && !eq(sh, plainShort) && !eq(sh, code) && !eq(sh, ce.get("sliceName"))
+          && !sh.equals("Code defined by a terminology system")) {
+          return strip((String) sh);
+        }
+      }
+    }
+    return null;
   }
 
   /** Codes a slice fixes, on itself, its codings or its code (a component or section slice). */
@@ -1728,8 +2576,16 @@ final class Profile {
     Map<String, Object> n = dict("label", label, "type", typ, "card", str(get(e, "min", 0L)) + ".." + str(get(e, "max", "*")), "path", eid, "desc", desc);
     if (T(e.get("mustSupport"))) {
       n.put("ms", true);
+      // what its obligations ask of systems, which the Must Support mark then explains
+      if (T(obligations.get(eid))) {
+        n.put("obl", new ArrayList<>(obligations.get(eid)));
+      }
     }
-    if (everything && isTechnical(e)) {
+    if (T(e.get("isModifier")) && isSlice(eid) && str(e.get("path")).endsWith(".modifierExtension")) {
+      // a modifier extension can change what the record means, e.g. a stop that is only a plan
+      n.put("modifier", true);
+    }
+    if (everything && technical(e)) {
       n.put("tech", true);
     }
     Object system = fixedValue(byId.get(eid + ".system"));
@@ -1748,14 +2604,20 @@ final class Profile {
     List<String> xt = extTexts(e);
     defs.addAll(xt.subList(Math.min(1, xt.size()), Math.min(3, xt.size())));
     Object definition = null;
+    Set<String> heldT = null;
     for (Object d : defs) {
-      if (T(d) && !b.generic(types(e)).contains(textKey(d))) {
-        definition = d;
-        break;
+      if (T(textKey(d)) && !b.generic(types(e)).contains(textKey(d))) {
+        if (heldT == null) {
+          heldT = heldTexts(e);
+        }
+        if (!heldT.contains(textKey(d))) {
+          definition = d;
+          break;
+        }
       }
     }
     String def = re("^(?:ext|extension)\\s*:\\s*", Pattern.CASE_INSENSITIVE).matcher(tidyText(definition)).replaceFirst("");
-    if (T(def) && !eq(def, shortO) && !CODE_LIST.matcher(def).lookingAt()) {
+    if (T(def) && !eq(def, shortO) && !CODE_LIST.matcher(def).lookingAt() && !PLACEHOLDER_TEXTS.contains(textKey(def))) {
       n.put("def", def);
     }
     if (typ.equals("group")) {
@@ -1811,16 +2673,45 @@ final class Profile {
     String shortS = str(or(e.get("short"), ""));
     String definition = str(or(e.get("definition"), ""));
     Map<String, Object> ext = typeCodes(e).equals(List.of("Extension")) ? or(extSd(e), new LinkedHashMap<>()) : new LinkedHashMap<>();
+    Set<String> held = heldTexts(e);
+    Set<String> titles = new HashSet<>();
+    for (Object x : Arrays.asList(label, ext.get("title"), ext.get("name"))) {
+      if (x instanceof String) {
+        titles.add(textKey(x));
+      }
+    }
     Set<String> skip = new HashSet<>(b.generic(types(e)));
-    List<Object> named = new ArrayList<>(Arrays.asList(label, ext.get("title"), ext.get("name")));
-    named.addAll(said);
-    for (Object x : named) {
+    skip.addAll(held);
+    skip.addAll(titles);
+    for (Object x : said) {
       if (x instanceof String) {
         skip.add(textKey(x));
       }
     }
+    // and the extension's name in its address, alone or after a prefix in capitals, as 'MII EX Biobank Einstellung Blutversorgung' for
+    // .../EinstellungBlutversorgung (not 'Birth date accuracy indicator' for .../date-accuracy-indicator)
+    List<String> names = new ArrayList<>();
+    for (Map<String, Object> t : maps(e, "type")) {
+      if (eq(t.get("code"), "Extension")) {
+        for (Object u : list(t, "profile")) {
+          names.add(fold(rpartition(rstrip(split(str(u), "|").get(0), "/"), "/")[2], true));
+        }
+      }
+    }
+    java.util.function.Predicate<String> namedExt = x -> {
+      if (splitWs(x).size() > 6) {
+        return false;
+      }
+      String fx = fold(x, true);
+      for (String m : names) {
+        if (T(m) && (fx.equals(m) || len(m) >= 8 && fx.endsWith(m) && search("\\b[A-Z]{2,}\\b", x))) {
+          return true;
+        }
+      }
+      return false;
+    };
     // a short that is a code list or in another script than the definition gives way to the definition
-    boolean swap = shortS.contains(" | ") || foreignScript(shortS) && !foreignScript(definition);
+    boolean swap = search(" \\| |\uff5c", shortS) || foreignScript(shortS) && !foreignScript(definition);
     List<Object> order = swap ? List.of(definition, shortS) : List.of(shortS, definition);
     int shortAt = swap ? 1 : 0;
     Map<String, Object> core = !types(e).equals(List.of("Extension")) ? coreElement(e) : new LinkedHashMap<>();
@@ -1828,11 +2719,15 @@ final class Profile {
     List<Object> own = new ArrayList<>(order);
     own.addAll(extTexts(e));
     List<Object> all = new ArrayList<>(own);
-    all.addAll(Arrays.asList(get(or(e.get("binding"), new LinkedHashMap<>()), "description"), core.get("short"), core.get("definition")));
+    // (not for a resource held inline, as a Bundle entry's: its base texts say only that it is a resource)
+    all.add(get(or(e.get("binding"), new LinkedHashMap<>()), "description"));
+    if (held.isEmpty()) {
+      all.addAll(Arrays.asList(core.get("short"), core.get("definition")));
+    }
     List<Object[]> out = new ArrayList<>();
     for (int k = 0; k < all.size(); k++) {
       Object r = all.get(k);
-      String raw = k == shortAt ? shortS : r instanceof String ? firstSentence((String) r) : "";
+      String raw = k == shortAt ? shortS : r instanceof String ? leadSentence((String) r, titles) : "";
       String x = tidyText(raw);
       Matcher tag = LANG_TAG.matcher(x);
       boolean tagged = tag.lookingAt();
@@ -1840,12 +2735,14 @@ final class Profile {
       Matcher nm = re("(?:ext|extension)\\s*:\\s*", Pattern.CASE_INSENSITIVE).matcher(x.substring(at));
       boolean isNamed = nm.lookingAt();
       x = x.substring(at + (isNamed ? nm.end() : 0));
+      x = CODE_LIST.matcher(x).lookingAt() ? x : CODE_LIST_AROUND.matcher(x).replaceAll("");
       // a cross-version extension's title is the other version's short text, so says more than a name
       boolean xver = match("R\\d[A-Z]?:", strip(raw)) != null;
       String key = textKey(x);
       String bare = sub("^(?:ext|extension) | extension$", "", key);
       boolean skipped = skip.contains(key) || skip.contains(bare) || PLACEHOLDER_TEXTS.contains(key) || PLACEHOLDER_TEXTS.contains(bare);
-      if (!x.isEmpty() && !skipped && !CODE_LIST.matcher(x).lookingAt() && !IDENTIFIER.matcher(x).lookingAt() && (xver || !skip.contains(textKey(raw)))) {
+      if (T(key) && !skipped && !CODE_LIST.matcher(x).lookingAt() && !IDENTIFIER.matcher(x).lookingAt() && !echoedName(x) && !namedExt.test(x)
+        && (xver || !skip.contains(textKey(raw)))) {
         // text marked as in another language than the views', and an extension's 'Extension: Its Title' or title, come last
         boolean caps = true;
         for (String w : findall("[^\\W\\d_]{4,}", x)) {
@@ -1870,6 +2767,20 @@ final class Profile {
       res.add(new DescText((String) o[3], !(Boolean) o[2]));
     }
     return res;
+  }
+
+  /**
+   * A text's first sentence, or its second when the first only repeats the label or title (titles, textKeys), as in 'Long Term Condition
+   * Indicator. A long term condition can be defined as ...'; not when it is base boilerplate, whose second sentence is too.
+   */
+  static String leadSentence(String text, Set<String> titles) {
+    String head = firstSentence(text);
+    String flat = String.join(" ", splitWs(text));
+    if (titles.contains(textKey(tidyText(head))) && flat.startsWith(head) && T(strip(flat.substring(head.length())))) {
+      String second = firstSentence(strip(flat.substring(head.length())));
+      return T(second) ? second : head;
+    }
+    return head;
   }
 
   /** The first text that says more than the label (and `said`, such as a fixed value). */
@@ -1923,13 +2834,35 @@ final class Profile {
     if (T(partB) && T(get(partB, "valueSet")) && strictness(partB) <= strictness(binding)) {
       binding = M(partB);
     }
+    // a code or reference the profile limits to one of them: a code (reference 0..0) or a link (concept 0..0)
+    String kind = null;
+    if (types.equals(List.of("CodeableReference"))) {
+      for (String[] kp : new String[][] {{"link", "concept"}, {"coded", "reference"}}) {
+        if (eq(get(byIdOr(eid + "." + kp[1]), "max"), "0")) {
+          kind = kp[0];
+          break;
+        }
+      }
+    }
+    // the concept of a code or reference is where its codings are
+    String cc = types.equals(List.of("CodeableReference")) ? eid + ".concept" : eid;
     // a binding on CodeableConcept.coding binds every coding, so the concept as a whole
-    Map<String, Object> codingB = or(M(get(byIdOr(eid + ".coding"), "binding")), M(get(byIdOr(eid + ".coding.code"), "binding")), new LinkedHashMap<>());
+    Map<String, Object> codingB = or(M(get(byIdOr(cc + ".coding"), "binding")), M(get(byIdOr(cc + ".coding.code"), "binding")), new LinkedHashMap<>());
+    List<Object[]> kept = new ArrayList<>();
     if (T(codingB.get("valueSet")) && (!T(binding.get("valueSet")) || strictness(codingB) <= strictness(binding))) {
+      // the concept's own value set, if another, binds it still, beside the one every coding is from
+      String own = split(str(get(binding, "valueSet", "")), "|").get(0);
+      if (!eq(get(binding, "strength", "example"), "example") && !own.isEmpty() && !own.equals(split(str(codingB.get("valueSet")), "|").get(0))) {
+        kept.add(new Object[] {binding, null});
+      }
       binding = codingB;
     }
+    if (eq(kind, "link")) {
+      binding = new LinkedHashMap<>();
+      kept = new ArrayList<>();
+    }
     List<Map<String, Object>> cslices = new ArrayList<>();
-    for (Map<String, Object> c : kidsOf(eid + ".coding")) {
+    for (Map<String, Object> c : eq(kind, "link") ? List.<Map<String, Object>>of() : kidsOf(cc + ".coding")) {
       if (isSlice(id(c)) && !eq(c.get("max"), "0")) {
         cslices.add(c);
       }
@@ -1938,7 +2871,7 @@ final class Profile {
     sorted.sort((x, y) -> Boolean.compare(num(x, "min", 0) < 1, num(y, "min", 0) < 1));
     // an optional coding slice's binding binds that coding only; a mandatory one's, or any next to an example binding, the concept
     Object sliceOn = null;
-    List<Object[]> sliceParts = new ArrayList<>();
+    List<Object[]> sliceParts = kept;
     boolean replaced = false;
     for (Map<String, Object> c : sorted) {
       Map<String, Object> cb = M(or(c.get("binding"), get(byIdOr(id(c) + ".code"), "binding")));
@@ -1960,6 +2893,18 @@ final class Profile {
         targets.addAll(list(t, "targetProfile"));
       }
     }
+    if (eq(kind, "coded")) {
+      targets = new ArrayList<>();
+    } else if (eq(kind, "link")) {
+      // the targets the profile narrows the reference part to
+      List<Object> narrowed = new ArrayList<>();
+      for (Object t : list(byIdOr(eid + ".reference"), "type")) {
+        narrowed.addAll(list(t, "targetProfile"));
+      }
+      if (!narrowed.isEmpty()) {
+        targets = narrowed;
+      }
+    }
     String vid = eid;
     if (types.equals(List.of("Extension"))) {
       Object[] info = extensionInfo(e);
@@ -1970,6 +2915,19 @@ final class Profile {
       vid = byId.containsKey(eid + ".value[x]") ? eid + ".value[x]" : eid;
       sliceParts = new ArrayList<>();
       sliceOn = null;
+      if (T(binding.get("codingSlices"))) {
+        // one line per coding slice, its codes for that coding only unless it must be given
+        List<Object[]> cs = (List<Object[]>) binding.get("codingSlices");
+        Map<String, Object> c0 = M(cs.get(0)[0]);
+        Map<String, Object> b0 = M(cs.get(0)[1]);
+        binding = b0;
+        sliceOn = min1(c0) ? null : label(c0);
+        for (Object[] cb : cs.subList(1, cs.size())) {
+          if (!split(str(get(cb[1], "valueSet")), "|").get(0).equals(split(str(b0.get("valueSet")), "|").get(0))) {
+            sliceParts.add(new Object[] {cb[1], label(M(cb[0]))});
+          }
+        }
+      }
     }
     if (types.equals(List.of("Reference"))) {
       // a choice's binding is inherited by its Reference type slice, which it cannot bind
@@ -1988,7 +2946,7 @@ final class Profile {
     }
     List<Object[]> onPart = null;
     if (!types.equals(List.of("Extension")) && !T(binding.get("valueSet")) && types.size() == 1 && isUpper(head(types.get(0), 1))
-      && !List.of("Reference", "CodeableConcept").contains(types.get(0))) {
+      && !List.of("Reference", "CodeableConcept").contains(types.get(0)) && !heldResource) {
       onPart = partBinding(eid, types.get(0));
     }
     String code = !types.isEmpty() ? types.get(0) : "string";
@@ -2019,14 +2977,17 @@ final class Profile {
     if (T(binding.get("forType")) && T(code) && !code.equals(binding.get("forType"))) {
       binding = new LinkedHashMap<>();
     }
+    // a choice of a quantity and types that need other fields, whose units value set binds the quantity
+    boolean mixed = types.size() > 1 && !T(msCode) && types.stream().anyMatch(t -> "quantity".equals(TYPE_MAP.get(t)) && !t.equals("Money"));
     if ((types.contains("Quantity") || str(get(e, "path", "")).endsWith("[x]")) && b.unitsOnly(binding)) {
       // a units value set binds the Quantity choice only, not the other types or their type slices
       code = T(code) ? code : types.contains("Quantity") ? "Quantity" : null;
-      if (!"quantity".equals(TYPE_MAP.get(code)) || "Money".equals(code)) {
+      if ((!"quantity".equals(TYPE_MAP.get(code)) || "Money".equals(code)) && !mixed) {
         binding = new LinkedHashMap<>();
       }
     }
-    if ((types.size() > 1 || (!types.isEmpty() && eid.endsWith("[x]"))) && !T(binding.get("valueSet"))) {
+    if (types.size() > 1 || (!types.isEmpty() && eid.endsWith("[x]"))) {
+      // a choice whose binding sits on its (possibly hidden) type slice, the one of the type shown
       List<Map<String, Object>> typed = new ArrayList<>();
       for (Map<String, Object> x : els) {
         if (id(x).startsWith(eid + ":") && !id(x).substring(eid.length()).contains(".") && !eq(x.get("max"), "0")
@@ -2036,12 +2997,12 @@ final class Profile {
           typed.add(x);
         }
       }
-      if (!T(code)) {
+      if (!T(code) && !T(binding.get("valueSet"))) {
         code = !typed.isEmpty() ? (String) get(list(typed.get(0), "type").get(0), "code") : null;
       }
       for (Map<String, Object> x : typed) {
         if (eq(get(list(x, "type").get(0), "code"), code)) {
-          binding = M(x.get("binding"));
+          binding = M(or(typeBinding(with(e, "binding", binding), x), new LinkedHashMap<>()));
           break;
         }
       }
@@ -2074,7 +3035,7 @@ final class Profile {
     }
     String typ = heldResource || code.equals("canonical") && !targets.isEmpty() ? "link" : TYPE_MAP.getOrDefault(code, "text");
     if (code.equals("CodeableReference")) {
-      typ = T(binding.get("valueSet")) ? "coded" : "link";
+      typ = T(kind) ? kind : T(binding.get("valueSet")) ? "coded" : "link";
     }
     if (code.equals("Timing") && T(binding.get("valueSet"))) {
       // a Timing is not bindable: its binding is on its code, the common schedules
@@ -2085,7 +3046,7 @@ final class Profile {
     if (choice) {
       String ck = choiceKind(types, binding.get("valueSet"));
       typ = T(ck) ? ck : "text";
-      if (!typ.equals("quantity") && b.unitsOnly(binding)) {
+      if (!typ.equals("quantity") && b.unitsOnly(binding) && !mixed) {
         binding = new LinkedHashMap<>();
       }
     }
@@ -2164,6 +3125,12 @@ final class Profile {
         // a suggested value set of another code system than the one the profile pins says nothing
         binding = new LinkedHashMap<>();
       }
+    } else if (!sliceSystems.isEmpty() && T(binding.get("valueSet")) && eq(binding.get("strength"), "example")) {
+      List<Object> vsSystems = b.vsSystems(split(str(binding.get("valueSet")), "|").get(0));
+      if (!vsSystems.isEmpty() && vsSystems.stream().noneMatch(sliceSystems::contains)) {
+        // codings the profile slices by other code systems than an example value set's
+        binding = new LinkedHashMap<>();
+      }
     }
     // a concept with neither codes nor a value set to choose from: its text is its value
     boolean freeConcept = false;
@@ -2173,9 +3140,11 @@ final class Profile {
         || (types.equals(List.of("Coding")) && fixedPart(eid, "code") instanceof String)
         || (fw instanceof Map && hasCode(fw)) || !childFixed(vid, false).isEmpty();
       freeConcept = code.equals("CodeableConcept") && !(T(binding.get("valueSet")) || codedFixed);
-      // a binding on a structured type such as Timing binds its code part, not the field
-      typ = T(binding.get("valueSet")) && ("coded".equals(TYPE_MAP.get(code)) || PRIMITIVES.contains(code) || code.equals("CodeableReference")) || codedFixed
-        || code.equals("CodeableConcept") ? "coded" : "text";
+      // a binding on a structured type such as Timing binds its code part, not the field; a concept or coding without one is still a code
+      // free text such as a string is chosen from a list unless the binding is only an example the profile inherits
+      boolean firm = !eq(get(binding, "strength", "example"), "example") || diffBound.contains(eid) || isSlice(eid) && diffBound.contains(parentId(eid));
+      typ = T(binding.get("valueSet")) && ("coded".equals(TYPE_MAP.get(code)) || PRIMITIVES.contains(code) && firm || code.equals("CodeableReference")) || codedFixed
+        || code.equals("CodeableConcept") || code.equals("Coding") ? "coded" : "text";
     }
     Object cfgType = get(mapOr(cfg.get("types")), eid);
     if (TYPE_MAP.containsValue(cfgType)) {
@@ -2185,9 +3154,10 @@ final class Profile {
     if (typ.equals("coded") && "code".equals(code)) {
       n.put("option", true);
     }
-    if (types.size() > 1) {
+    if (types.size() > 1 && !(heldResource && !targets.isEmpty())) {
       n.put("typeText", typeText(types));
-    } else if (typ.equals("text") && List.of("Timing", "Attachment", "Signature", "Expression").contains(code) || code.equals("CodeableReference")) {
+    } else if (typ.equals("text") && List.of("Timing", "Attachment", "Signature", "Expression").contains(code) || code.equals("CodeableReference") && !T(kind)
+      || code.equals("Money")) {
       n.put("typeText", typeText(List.of(code)));
     } else if (!namedProfiles(e).isEmpty()) {
       List<String> names = new ArrayList<>();
@@ -2213,9 +3183,13 @@ final class Profile {
       if (any) {
         ts.add("Any resource");
       }
-      n.put("target", String.join(" / ", ts));
+      n.put("target", b.targetText(ts));
     }
     Object on = T(binding.get("valueSet")) ? sliceOn : null;
+    if (!T(on) && (typ.equals("quantity") || mixed) && b.unitsOnly(binding)) {
+      // units are the quantity's, not values of their own
+      on = "Unit";
+    }
     List<Object[]> extraParts = new ArrayList<>();
     if (!T(binding.get("valueSet")) && !conditional && T(onPart)) {
       binding = M(onPart.get(0)[0]);
@@ -2224,6 +3198,14 @@ final class Profile {
     }
     if (T(binding.get("valueSet"))) {
       extraParts.addAll(sliceParts);
+      if (types.equals(List.of("Coding"))) {
+        // a coding's other bound parts, such as the code system version
+        for (Object[] bo : partBinding(eid, "Coding")) {
+          if (!eq(bo[1], "code")) {
+            extraParts.add(bo);
+          }
+        }
+      }
     }
     if (T(bare) && !n.containsKey("system")) {
       n.put("system", bare);
@@ -2235,10 +3217,15 @@ final class Profile {
       binding = held;
     }
     Map<Object, Object> codes = T(binding.get("valueSet")) ? addBinding(n, binding, on, pinned) : new LinkedHashMap<>();
+    if (eq(on, "Unit") && !typ.equals("quantity")) {
+      // a text field for a choice offers no units to pick, it only names them
+      n.remove("options");
+      n.remove("more");
+    }
     String shortS = str(get(e, "short", ""));
     List<String> picked = new ArrayList<>();
     if (CODE_LIST.matcher(shortS).lookingAt() && !rstrip(shortS, " .").endsWith("+")) {
-      for (String c : split(rstrip(shortS, " ."), "|")) {
+      for (String c : re("[|\uff5c]").split(rstrip(shortS, " ."), -1)) {
         picked.add(strip(c));
       }
     }
@@ -2297,7 +3284,7 @@ final class Profile {
       others.addAll(openSystems);
       List<Object> vals = new ArrayList<>(list(n, "values"));
       for (Object sy : dedupe(others)) {
-        if (!vsSystems.contains(sy)) {
+        if (!vsSystems.contains(sy) || eq(binding.get("strength"), "example")) {
           vals.add(anyCode(b.systemTitle(sy)));
         }
       }
@@ -2327,6 +3314,9 @@ final class Profile {
       Map<Object, Object> merged = new LinkedHashMap<>(addBinding(t, M(bo[0]), bo[1], null));
       merged.putAll(codes);
       codes = merged;
+      if (eq(get(t.get("vs"), "url"), get(n.get("vs"), "url"))) {
+        continue; // a slice or part bound to the value set the field shows already
+      }
       List<Object> vals = new ArrayList<>(list(n, "values"));
       vals.addAll(list(t, "values"));
       n.put("values", vals);
@@ -2361,7 +3351,8 @@ final class Profile {
     List<Map<String, Object>> suggested = typ.equals("coded") && code.equals("CodeableConcept") && T(binding.get("valueSet")) ? childFixed(eid, true) : new ArrayList<>();
     if (!suggested.isEmpty() && childFixed(eid, false).isEmpty()) {
       for (Map<String, Object> c : suggested) {
-        c.put("display", dispOr(c.get("display"), c.get("system"), c.get("code"), c.get("code")));
+        Object d = dispOr(c.get("display"), c.get("system"), c.get("code"));
+        c.put("display", T(d) ? d : or(sliceShort(eid, c.get("code")), c.get("code")));
         codes.putIfAbsent(c.get("code"), c.get("display"));
       }
       List<Object> names = new ArrayList<>();
@@ -2394,8 +3385,13 @@ final class Profile {
         }
       }
     }
-    if (fixed == null && inherited(eid) != null) {
-      fixed = new Object[] {"pattern", inherited(eid)};
+    boolean ownSet = false;
+    if (inherited(eid) != null && (fixed == null || eq(fixed[1], inherited(eid)) && !diffFixed.contains(eid))) {
+      fixed = fixed != null ? fixed : new Object[] {"pattern", inherited(eid)};
+      // a pattern the enclosing element sets leaves room for more codings, such as one from a value set the slice binds itself
+      Object up = or(get(byIdOr(parentId(eid)), "binding"), EMPTY);
+      String mineVs = split(str(get(binding, "valueSet", "")), "|").get(0);
+      ownSet = isSlice(eid) && !mineVs.isEmpty() && !mineVs.equals(split(str(get(up, "valueSet", "")), "|").get(0));
     }
     Object whole = fixed != null ? fixed[1] : null;
     if (fixed != null && fixed[1] instanceof Map && !hasCode(fixed[1])
@@ -2456,6 +3452,8 @@ final class Profile {
       n.put("values", listOf("Unit: " + unitText((String) unit)));
       n.put("options", listOf(unitText((String) unit)));
       n.remove("more");
+      // a units value set offers a choice that a fixed unit leaves no room for
+      n.remove("vs");
     }
     if (fixed != null) {
       Object fv = fixed[1];
@@ -2464,7 +3462,7 @@ final class Profile {
         codings = listOf(fv);
       }
       for (Object c : codings) {
-        Object disp = has(c, "code") ? dispOr(get(c, "display"), get(c, "system"), get(c, "code")) : false;
+        Object disp = has(c, "code") ? or(dispOr(get(c, "display"), get(c, "system"), get(c, "code")), sliceShort(vid, get(c, "code"))) : false;
         if (T(disp)) {
           codes.put(get(c, "code"), disp);
         }
@@ -2490,31 +3488,51 @@ final class Profile {
         Object named = or(res.get("title"), res.get("name"));
         shown = T(b.sdByUrl(u)) ? b.titleFor(u) : T(b.canonical(u)) ? b.describe(b.canonical(u), null) : named instanceof String ? (String) named : shown;
       }
+      Object ref = fv instanceof String ? fv : fv instanceof Map && M(fv).size() == 1 ? get(fv, "reference") : null;
+      if (code.equals("Reference") && ref instanceof String && b.findInstance((String) ref, example) != null) {
+        // a fixed link names the guide's record it points to
+        String d = b.describe((String) ref, example);
+        shown = T(d) ? d : shown;
+      }
       if (!codings.isEmpty() && eq(n.get("type"), "coded")) {
-        String ex = exampleValue(eid, codes, systems);
-        if (T(ex) && !ex.contains(",") && !ex.contains(SEP) && eq(shown, get(codings.get(0), "code"))) {
+        // every repetition carries the fixed code, so one that reads the same is said once
+        String ex = listing(dedupe(exampleValues(eid, codes, systems, false)));
+        ex = T(ex) ? ex : null;
+        // the example's own name for the code, commas and all; repetitions are set apart by SEP
+        if (T(ex) && !ex.contains(SEP) && eq(shown, get(codings.get(0), "code"))) {
           shown = ex;
         }
         List<String> lines = new ArrayList<>(List.of(shown));
         if (codings.size() > 1) {
-          // one line per code the concept must carry, those with a display first, each meaning said once
+          // the codes the concept must carry together, those with a display first, each meaning said once
           lines = new ArrayList<>();
+          List<String> tagged = new ArrayList<>();
+          // each named by its code system, when they come from several
+          Set<Object> systemsOf = new HashSet<>();
+          for (Object c : codings) {
+            systemsOf.add(get(c, "system"));
+          }
+          boolean several = systemsOf.size() > 1;
           Set<String> seenKeys = new HashSet<>();
           List<Object> order = new ArrayList<>(codings);
           final Map<Object, Object> cd = codes;
           order.sort((x, y) -> Boolean.compare(!T(cd.get(get(x, "code"))), !T(cd.get(get(y, "code")))));
           for (Object c : order) {
             String sy = get(c, "system") instanceof String ? (String) get(c, "system") : "";
-            Object name = T(sy) && !T(codes.get(get(c, "code"))) ? or(SYSTEM_NAMES.get(sy), b.systemTitle(sy)) : "";
+            String name = T(sy) ? str(or(SYSTEM_NAMES.get(sy), b.systemTitle(sy))) : "";
+            name = match("(https?|urn):", name) != null ? "" : name;
             Object known = codes.get(get(c, "code"));
-            String x = T(known) ? str(known)
-              : T(name) && match("(https?|urn):", str(name)) == null ? str(name) + " " + str(get(c, "code")) : fmt(c, codes);
+            String x = T(known) ? str(known) : T(name) ? name + " " + str(get(c, "code")) : fmt(c, codes);
             // a SNOMED CT display's semantic tag, as in "(observable entity)", does not make it another meaning
             String key = textKey(sy.equals("http://snomed.info/sct") ? sub(" \\([^()]*\\)$", "", x) : x);
             if (seenKeys.add(key)) {
               lines.add(x);
+              tagged.add(several && T(name) && T(known) ? x + " (" + name + ")" : x);
             }
           }
+          // one value, so that codes required together do not read as alternatives; an example of one of them says no more
+          ex = ex != null && lines.contains(ex) ? String.join(" + ", tagged) : ex;
+          lines = new ArrayList<>(List.of(String.join(" + ", tagged)));
           shown = lines.get(0);
         }
         List<Object> vals = new ArrayList<>();
@@ -2544,17 +3562,47 @@ final class Profile {
         ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add(0, "Fixed: " + shown);
       }
       Object vsn = n.get("vs");
-      if (eq(n.get("type"), "coded") && (!codings.isEmpty() || fv instanceof String || str(fixed[0]).startsWith("fixed"))) {
+      if (eq(n.get("type"), "coded") && (!codings.isEmpty() || fv instanceof String || str(fixed[0]).startsWith("fixed")) && !ownSet) {
         // a value set offers a choice that a fixed code leaves no room for
         n.remove("vs");
       } else if (in(get(or(vsn, new LinkedHashMap<>()), "strength"), List.of("preferred", "example")) && !T(get(vsn, "also"))) {
         // a suggested value set says nothing once the code is fixed
         n.remove("vs");
       }
-      if (eq(n.get("ex"), shown)) {
+      // an example that carries the fixed code says nothing more, whatever its own wording; nor does the fixed canonical as written
+      List<Map<String, Object>> heldC = new ArrayList<>();
+      if (T(example) && !codings.isEmpty()) {
+        for (Object v : resolve(listOf(example), pathSegs(eid), root(eid))) {
+          heldC.add(conceptOf(v));
+        }
+      }
+      boolean agrees = !heldC.isEmpty();
+      for (Map<String, Object> x : heldC) {
+        boolean hit = false;
+        if (x != null) {
+          for (Object c : list(x, "coding")) {
+            if (c instanceof Map) {
+              for (Object f : codings) {
+                if (eq(get(c, "code"), get(f, "code")) && eq(M(c).containsKey("system") ? get(c, "system") : get(f, "system"), get(f, "system"))) {
+                  hit = true;
+                }
+              }
+            }
+          }
+        }
+        if (!hit) {
+          agrees = false;
+          break;
+        }
+      }
+      Set<Object> fixedSaid = new HashSet<>(Arrays.asList(shown, fv instanceof String ? fv : shown));
+      boolean exSaid = T(n.get("ex")) && fixedSaid.containsAll(!exs.isEmpty() ? exs : List.of(n.get("ex")));
+      if (eq(n.get("ex"), shown) || exSaid || T(n.get("ex")) && agrees) {
         for (String k : List.of("ex", "exs", "fx", "exOpts")) {
           n.remove(k);
         }
+        // the example carries the fixed value: the form fills it in
+        n.put("exfix", true);
       }
       List<Object> said = new ArrayList<>(Arrays.asList(shown, fv instanceof String ? fv : null));
       for (Object c : codings) {
@@ -2627,7 +3675,8 @@ final class Profile {
     if (FIXED_PARTS.containsKey(code)) {
       Set<String> done = new HashSet<>();
       for (String p : FIXED_PARTS.get(code)) {
-        String key = split(p, ".").get(0);
+        // a link's identifier type is its own part, named so as not to read as the resource type
+        String key = p.equals("identifier.type") ? p.replace(".", "_") : split(p, ".").get(0);
         if (done.contains(key) || main.contains(key) || fixed != null && fixed[1] instanceof Map && M(fixed[1]).containsKey(key)) {
           continue;
         }
@@ -2644,7 +3693,8 @@ final class Profile {
         }
         Object c = null;
         if (fv instanceof Map) {
-          List<Object> cl = list(fv, "coding");
+          // a signature's type is a coding
+          List<Object> cl = M(fv).containsKey("coding") ? list(fv, "coding") : code.equals("Signature") ? listOf(fv) : List.of();
           c = cl.isEmpty() ? null : cl.get(0);
         }
         Object shown;
@@ -2670,6 +3720,15 @@ final class Profile {
           n.put("values", vals);
           n.put("options", listOf(shown));
           n.remove("more");
+          // and its value set no choice; the value sets of other parts stay
+          List<Object> rest = list(n.remove("vs"), "also");
+          if (!rest.isEmpty()) {
+            Map<String, Object> nv = new LinkedHashMap<>(M(rest.get(0)));
+            if (rest.size() > 1) {
+              nv.put("also", new ArrayList<Object>(rest.subList(1, rest.size())));
+            }
+            n.put("vs", nv);
+          }
         } else if (T(shown) && n.containsKey("vs")) {
           Map<String, Object> vs = M(n.get("vs"));
           List<Map<String, Object>> all = new ArrayList<>();
@@ -2707,7 +3766,10 @@ final class Profile {
             }
           }
         }
-        if (T(shown)) {
+        if (T(shown) && key.equals("text") && list(n, "values").contains("Fixed: " + str(shown))) {
+          // a fixed text that only repeats the fixed code's display
+          done.add(key);
+        } else if (T(shown)) {
           done.add(key);
           List<Object> vals = new ArrayList<>();
           for (Object x : list(n, "values")) {
@@ -2771,6 +3833,17 @@ final class Profile {
         continue;
       }
       List<Object> cons = new ArrayList<>(list(x, "constraint"));
+      if (resourceTypes(types(x))) {
+        // a resource held inline, as a Bundle entry's, keeps only the rules a profile of this one's type adds, not those of the resource's own profile
+        List<Object> keep = new ArrayList<>();
+        for (Object c : cons) {
+          Map<String, Object> src = or(b.sdByUrl(split(str(or(get(c, "source"), "")), "|").get(0)), EMPTY);
+          if (eq(src.get("type"), sd.get("type")) && eq(src.get("derivation"), "constraint")) {
+            keep.add(c);
+          }
+        }
+        cons = keep;
+      }
       DatatypeRules dr = datatypeRules(x);
       if (typeCodes(x).equals(List.of("Extension")) && T(get(list(x, "type").get(0), "profile"))) {
         List<Map<String, Object>> xels = elements(or(extSd(x), new LinkedHashMap<>()), "snapshot");
@@ -2820,7 +3893,7 @@ final class Profile {
         // a datatype profile's rule, e.g. a national Address profile's: kept unless it is about a part this field prohibits
         boolean typerule = list(x, "constraint").contains(c) && (dr.purls().contains(src) || dr.pkeys().contains(key)
             || in(get(base, "kind"), List.of("complex-type", "primitive-type")) && !eq(base.get("type"), "Extension"));
-        if (typerule && inapplicable(x, c)) {
+        if (typerule && inapplicable(x, c) || untyped(x, c)) {
           continue;
         }
         seen.add(new K(xid, key));
@@ -2852,6 +3925,53 @@ final class Profile {
   }
 
   /** Whether a datatype profile's rule is about an extension or part the element prohibits, e.g. a house number rule on a post box address. */
+  private static final Pattern TYPE_TEST = re("(?<![\\w.$])(\\w+)\\.(?:ofType|as)\\((\\w+)\\)((?:\\.\\w+(?:\\([^()]*\\))?)*)"
+    + "|\\(\\s*(\\w+)\\s+as\\s+(\\w+)\\s*\\)((?:\\.\\w+(?:\\([^()]*\\))?)*)");
+
+  /**
+   * Whether a rule is only about a choice's value of types the choice no longer allows, e.g. a UCUM rule on value.ofType(Quantity)
+   * where value[x] is only a CodeableConcept: every path in it is a type test, X.ofType(T), X.as(T) or (X as T), and no type the
+   * choice allows is or derives from a tested one.
+   */
+  boolean untyped(Map<String, Object> e, Object c) {
+    String expr = sub("'(?:[^'\\\\]|\\\\.)*'", "''", str(or(get(c, "expression"), "")));
+    List<java.util.regex.MatchResult> tests = new ArrayList<>();
+    Matcher m = TYPE_TEST.matcher(expr);
+    while (m.find()) {
+      tests.add(m.toMatchResult());
+    }
+    if (tests.isEmpty()) {
+      return false;
+    }
+    Set<String> words = new HashSet<>(findall("[A-Za-z_$][\\w$]*", TYPE_TEST.matcher(expr).replaceAll(" ")));
+    words.removeAll(Set.of("or", "and", "xor", "implies", "not", "true", "false"));
+    if (!words.isEmpty()) {
+      return false;
+    }
+    for (java.util.regex.MatchResult t : tests) {
+      String name = t.group(1) != null ? t.group(1) : t.group(4);
+      String typ = t.group(1) != null ? t.group(2) : t.group(5);
+      Map<String, Object> choice = byId.get(id(e) + "." + name + "[x]");
+      if (choice == null && rpartition(sub(":[^.]*$", "", id(e)), ".")[2].equals(name + "[x]")) {
+        choice = e;
+      }
+      List<String> allowed = choice != null ? types(choice) : List.of();
+      if (allowed.isEmpty()) {
+        return false;
+      }
+      for (String ty : allowed) {
+        String url = "http://hl7.org/fhir/StructureDefinition/" + ty;
+        while (T(url)) {
+          if (rpartition(url, "/")[2].equals(typ)) {
+            return false;
+          }
+          url = split(str(or(get(b.sdByUrl(url), "baseDefinition"), "")), "|").get(0);
+        }
+      }
+    }
+    return true;
+  }
+
   boolean inapplicable(Map<String, Object> e, Object c) {
     String expr = str(or(get(c, "expression"), ""));
     List<Map<String, Object>> under = new ArrayList<>();
@@ -3277,6 +4397,15 @@ final class Profile {
         barred.add(get(list(x, "type").get(0), "code"));
       }
     }
+    if (list(vx, "type").size() > 10 && parts.isEmpty()) {
+      for (Map<String, Object> x : els) {
+        String xid = str(x.get("id"));
+        if (xid.startsWith(base + ".extension:") && !from(xid, len(base) + 11).contains(".") && !eq(x.get("max"), "0")) {
+          // a value left open beside sub-extensions, as a cross-version extension's is: the parts carry the value
+          return null;
+        }
+      }
+    }
     boolean usedVx = T(vx.get("type")) && (list(vx, "type").size() <= 10 || parts.isEmpty());
     List<Map<String, Object>> used = usedVx ? List.of(vx) : parts;
     List<String> types = new ArrayList<>();
@@ -3319,6 +4448,35 @@ final class Profile {
           break;
         }
       }
+    }
+    // coding slices that bind their own codings, the mandatory ones first, when the value as a whole has no binding
+    List<Map<String, Object>> coded = new ArrayList<>();
+    String vxId = str(vx.get("id"));
+    for (Map<String, Object> x : els) {
+      String xid = str(x.get("id"));
+      if (xid.startsWith(vxId + ".coding:") && !from(xid, len(vxId) + 8).contains(".") && !eq(x.get("max"), "0")) {
+        coded.add(x);
+      }
+    }
+    coded.sort((x, y) -> Boolean.compare(num(x, "min", 0) < 1, num(y, "min", 0) < 1));
+    List<Object[]> bound = new ArrayList<>();
+    for (Map<String, Object> x : coded) {
+      Object bx = x.get("binding");
+      if (!T(bx)) {
+        bx = new LinkedHashMap<>();
+        for (Map<String, Object> y : els) {
+          if (eq(y.get("id"), str(x.get("id")) + ".code") && T(y.get("binding"))) {
+            bx = y.get("binding");
+            break;
+          }
+        }
+      }
+      if (T(get(bx, "valueSet"))) {
+        bound.add(new Object[] {x, bx});
+      }
+    }
+    if (!T(get(binding, "valueSet")) && !bound.isEmpty()) {
+      binding = with(M(bound.get(0)[1]), "codingSlices", bound);
     }
     Map<Object, Map<String, Object>> byType = new HashMap<>();
     for (Map<String, Object> x : parts) {
@@ -3444,7 +4602,7 @@ final class Profile {
     }
     Map<String, Object> v0 = or(vs, new LinkedHashMap<>());
     Object strength = get(binding, "strength", "");
-    String title = tidyTitle(str(or(v0.get("title"), v0.get("name"), vsName(url, binding))));
+    String title = tidyTitle(str(or(v0.get("title"), v0.get("name"), b.implicitTitle(url), vsName(url, binding))));
     Map<String, Object> nvs = dict("title", title, "strength", strength, "url", url);
     n.put("vs", nvs);
     if (b.localVs.containsKey(url)) {
@@ -3452,10 +4610,14 @@ final class Profile {
     } else if (T(b.webPage(url, version)) || match("https?://", url) != null) {
       nvs.put("href", or(b.webPage(url, version), url));
     }
+    // an additional binding to the main value set says nothing more, unless it comes with a condition or a note
     List<Object> also = new ArrayList<>();
     for (Map<String, Object> a : additionalBindings(binding)) {
       if (T(a.get("valueSet"))) {
-        also.add(additionalBinding(a));
+        Map<String, Object> x = additionalBinding(a);
+        if (!partition(str(a.get("valueSet")), "|")[0].equals(url) || T(x.get("when")) || T(x.get("note"))) {
+          also.add(x);
+        }
       }
     }
     if (!also.isEmpty()) {
@@ -3528,7 +4690,8 @@ final class Profile {
     } else {
       count = total;
     }
-    boolean listable = count instanceof Long && total <= MAX_VALUES;
+    // an example value set's codes are suggestions, not allowed values
+    boolean listable = count instanceof Long && total <= MAX_VALUES && !eq(strength, "example");
     nvs.put("total", count);
     List<Map<String, Object>> usable = new ArrayList<>();
     for (Map<String, Object> c : contains) {
@@ -3559,7 +4722,15 @@ final class Profile {
       if (group.size() < 2 || keys.size() < 2) {
         continue;
       }
-      // options that read the same are told apart by their code, or their code system when the codes match too
+      // options that read the same are told apart by their code, or their code system when the codes match too;
+      // codes that mean nothing to a reader, as UUIDs, by their parent concepts when those differ
+      List<Object> ups = new ArrayList<>();
+      for (Map<String, Object> c : cs) {
+        Object up = b.parentCode(c.get("system"), c.get("code"));
+        ups.add(T(up) ? b.display(c.get("system"), up) : null);
+      }
+      boolean opaque = cs.stream().allMatch(c -> OPAQUE_CODE.matcher(str(c.get("code"))).matches()) && ups.stream().allMatch(Py::T)
+        && new HashSet<>(ups).size() == ups.size();
       List<Object> tags = new ArrayList<>();
       for (int j = 0; j < group.size(); j++) {
         Map<String, Object> c = cs.get(j);
@@ -3571,7 +4742,7 @@ final class Profile {
           }
           tags.add(names.get(sy));
         } else {
-          tags.add(c.get("code"));
+          tags.add(opaque ? ups.get(j) : c.get("code"));
         }
       }
       if (new HashSet<>(tags).size() < 2) {
@@ -3673,12 +4844,8 @@ final class Profile {
       vs = b.packageExpansion(b.packages().containsKey(full) ? full : url);
     }
     vs = or(vs, new LinkedHashMap<>());
-    String implicit = url.endsWith("/vs") ? url.substring(0, url.length() - 3) : null;
-    Object title = or(vs.get("title"), vs.get("name"));
-    if (!T(title)) {
-      title = implicit != null ? anyCode(b.systemTitle(implicit)) : vsName(url, a);
-    }
-    title = tidyTitle(str(title));
+    String implicit = implicitSystem(url);
+    Object title = tidyTitle(str(or(vs.get("title"), vs.get("name"), b.implicitTitle(url), vsName(url, a))));
     Map<String, Object> out = dict("title", title, "strength", get(a, "purpose", ""));
     Object doc = a.get("documentation");
     Object note = or(a.get("shortDoco"), len(str(or(doc, ""))) <= 120 ? doc : "");
@@ -3710,7 +4877,7 @@ final class Profile {
       }
       Object label = labels.get(path);
       if (!T(label)) {
-        label = el != null ? el.get("label") : null;
+        label = el != null && labelLike(el.get("label")) ? strip(str(el.get("label"))) : null;
       }
       if (!T(label)) {
         String ps = str(path);
@@ -3761,7 +4928,8 @@ final class Profile {
     if (!T(example)) {
       return new ArrayList<>();
     }
-    List<Object> vals = resolve(listOf(example), pathSegs(eid), root(eid), first);
+    List<Object> owners = new ArrayList<>();
+    List<Object> vals = resolve(listOf(example), pathSegs(eid), root(eid), first, owners);
     String[] hk = rpartition(eid, ".");
     String head = hk[0];
     String key = hk[2];
@@ -3853,9 +5021,17 @@ final class Profile {
     boolean literal = rpartition(eid, ".")[2].equals("url") || !types.isEmpty() && Set.of("uri", "url").containsAll(types);
     // an identifier's value is the data itself, even when it reads like a link
     boolean ident = types.contains("Identifier") || types(byIdOr(rpartition(eid, ".")[0])).contains("Identifier");
-    for (Object v : vals) {
-      if (v instanceof Map && has(v, "url") && (choice(M(v), "value") instanceof String || get(v, "valueReference") instanceof Map)) {
+    for (int vi = 0; vi < vals.size(); vi++) {
+      Object v = vals.get(vi);
+      Object owner = owners.get(vi);
+      // an extension holding an identifier gives its value as is, like an identifier element (urn:uuid:...)
+      boolean heldIdent = v instanceof Map && has(v, "url") && get(v, "valueIdentifier") instanceof Map;
+      if (v instanceof Map && has(v, "url") && (choice(M(v), "value") instanceof String || get(v, "valueReference") instanceof Map || heldIdent)) {
         v = choice(M(v), "value");
+      }
+      if (v instanceof String && types.contains("markdown")) {
+        // markdown as the plain text it stands for
+        v = String.join(" ", splitWs(str(plain(v))));
       }
       Map<String, Object> res = null;
       if (v instanceof Map && get(v, "resourceType") instanceof String) {
@@ -3886,14 +5062,27 @@ final class Profile {
         s = (String) v;
       } else if (!rpartition(eid, ".")[2].equals("url") && T(canon = b.canonical(v))) {
         s = b.describe(canon, null);
-      } else if (v instanceof Map && get(v, "reference") instanceof String && !T(get(v, "display"))) {
+      } else if (v instanceof String && fullmatch("https?://\\S+/[A-Z][A-Za-z]+/[A-Za-z0-9.-]{1,64}", (String) v) && b.findInstance((String) v, example) != null) {
+        // a link written as the record's address (an R4 canonical to an ObservationDefinition without a url)
+        s = b.describe((String) v, example);
+      } else if (v instanceof Map && get(v, "reference") instanceof String && !has(v, "expression") && (!T(get(v, "display"))
+          || eq(get(v, "display"), rpartition((String) get(v, "reference"), "/")[2])
+          || eq(get(v, "display"), get(b.findInstance((String) get(v, "reference"), example), "id")))) {
+        // a display that only repeats the record's id says nothing about it
         s = or(b.describe((String) get(v, "reference"), example), targetKind(eid, M(v)));
       } else if (v instanceof Map && get(v, "reference") instanceof Map && !T(get(get(v, "reference"), "display")) && has(get(v, "reference"), "reference")) {
         s = or(b.describe(str(get(get(v, "reference"), "reference")), example), targetKind(eid, getm(v, "reference")));
         if (T(get(v, "concept"))) {
           s = T(s) ? fmt(get(v, "concept"), codes) + " (" + s + ")" : fmt(get(v, "concept"), codes);
         }
-      } else if (ident) {
+      } else if (v instanceof Map && get(v, "identifier") instanceof Map && !T(get(v, "reference")) && !T(get(v, "display"))) {
+        // a reference by identifier: the record in the guide that has it, else what kind of record with which identifier
+        Map<String, Object> found = b.findIdentified(getm(v, "identifier"), get(v, "type"), example);
+        s = found != null ? b.summarize(found, null) : null;
+        if (!T(s)) {
+          s = strip(targetKind(eid, M(v)) + " " + fmt(get(v, "identifier"), codes));
+        }
+      } else if (ident || heldIdent) {
         s = fmt(v, codes);
       } else {
         // references inside a value, but not the ones a search query names (author=Practitioner/1)
@@ -3906,13 +5095,14 @@ final class Profile {
         s = s == null ? null : sub("^(?:, )+|(?:, )+$", "", sub(", (?:, )+", ", ", s));
       }
       s = s == null ? null : clip(s);
-      // different records that read the same stay apart, as a form holds one link for each; so do links to one record that read differently
+      // different records that read the same stay apart, as a form holds one link for each; so do links to one record that read differently,
+      // and the values of different repetitions of what holds them, so they line up with their siblings' values (ingredient and strength)
       Object ref = null;
       if (v instanceof Map) {
         Object r = get(v, "reference");
         ref = r instanceof String ? r : get(or(r, new LinkedHashMap<>()), "reference");
       }
-      K dedupe = new K(res != null ? new K("record", new Id(res)) : ref instanceof String ? new K("ref", ref) : null, s);
+      K dedupe = new K(res != null ? new K("record", new Id(res)) : ref instanceof String ? new K("ref", ref) : new K("in", new Id(owner)), s);
       if (T(s) && keys.add(dedupe)) {
         out.add(s);
       }
@@ -3940,7 +5130,8 @@ final class Profile {
       return null;
     }
     Object d = given.get(get(c, "code"));
-    return d instanceof String ? d : null;
+    // a listed code without a display is listed as the code itself
+    return d instanceof String ? d : given.containsKey(get(c, "code")) && d == null ? get(c, "code") : null;
   }
 
   /** The resource type a reference points to, in plain words: its own type, else the element's only target type. */
@@ -3987,6 +5178,12 @@ final class Profile {
   }
 
   List<Object> resolve(List<Object> objs, List<String> segs, String prefix, boolean first) {
+    return resolve(objs, segs, prefix, first, null);
+  }
+
+  /** The values at segs below objs; with an owners list, also the object each value sits in. */
+  List<Object> resolve(List<Object> objs, List<String> segs, String prefix, boolean first, List<Object> owners) {
+    List<Object> held = new ArrayList<>();
     for (int i = 0; i < segs.size(); i++) {
       String seg = segs.get(i);
       if (first) {
@@ -3998,6 +5195,7 @@ final class Profile {
       boolean extNext = i + 1 < segs.size() && List.of("extension", "modifierExtension").contains(split(segs.get(i + 1), ":").get(0));
       prefix = prefix + "." + seg;
       List<Object> nxt = new ArrayList<>();
+      held = new ArrayList<>();
       for (Object o : objs) {
         if (!(o instanceof Map)) {
           continue;
@@ -4026,6 +5224,29 @@ final class Profile {
               keep.add(v);
             }
           }
+          List<Map<String, Object>> disc = maps(get(get(byIdOr(parentId(prefix)), "slicing", EMPTY), "discriminator", List.of()));
+          if (keep.isEmpty() && !vals.isEmpty() && !disc.isEmpty() && disc.stream().allMatch(d -> str(get(d, "path", "")).startsWith("extension"))
+              && vals.stream().noneMatch(x -> x instanceof Map)) {
+            List<String> order = new ArrayList<>();
+            for (Map<String, Object> k : kidsOf(parentId(prefix))) {
+              if (isSlice(id(k))) {
+                order.add(id(k));
+              }
+            }
+            boolean any = false;
+            for (Object x : vals) {
+              for (String k : order) {
+                any |= matches(x, k);
+              }
+            }
+            if (!any) {
+              // plain values without the extensions that tell the slices apart (first and middle given names): the slices take them in order
+              int at = order.indexOf(prefix);
+              if (0 <= at && at < vals.size()) {
+                keep.add(vals.get(at));
+              }
+            }
+          }
           vals = keep;
         } else if (i + 1 < segs.size() && !List.of("extension", "modifierExtension").contains(name) && !vals.isEmpty()) {
           // the parts of a sliced element's own entry show the repetitions no shown slice holds and shows this part of
@@ -4045,8 +5266,20 @@ final class Profile {
           vals = keep;
         }
         nxt.addAll(vals);
+        for (int j = 0; j < vals.size(); j++) {
+          held.add(o);
+        }
       }
       objs = nxt;
+    }
+    if (owners != null) {
+      if (!segs.isEmpty()) {
+        owners.addAll(held);
+      } else {
+        for (int j = 0; j < objs.size(); j++) {
+          owners.add(null);
+        }
+      }
     }
     return objs;
   }
@@ -4199,6 +5432,11 @@ final class Profile {
       }
       if (wants.isEmpty()) {
         String vs = split(str(get(or(get(el, "binding"), new LinkedHashMap<>()), "valueSet", "")), "|").get(0);
+        if (vs.isEmpty() && segs.equals(List.of("system"))) {
+          // a coding slice told apart by its system, with no system of its own: the systems of the value set it binds
+          vs = split(str(get(or(e.get("binding"), EMPTY), "valueSet", "")), "|").get(0);
+          got = listOf(v);
+        }
         if (el != null && (got.isEmpty() && num(el, "min", 0) == 0 || vs.isEmpty())) {
           // the slice leaves this path open
           continue;
@@ -4413,6 +5651,11 @@ final class Profile {
       }
     }
     List<Map<String, Object>> kinds = maps(el, "type");
+    if (eq(d.get("type"), "profile") && !rel.isEmpty() && kinds.stream().noneMatch(t -> T(t.get("profile"))) && !segs.contains("resolve()")
+        && maps(byIdOr(sliceId), "type").stream().anyMatch(t -> T(t.get("profile")))) {
+      // a profile asked of a primitive part (identifier.system) is the datatype profile of the slice itself
+      kinds = maps(byId.get(sliceId), "type");
+    }
     if (!kinds.isEmpty() && !segs.contains("resolve()") && kinds.stream().allMatch(t -> eq(t.get("code"), "Reference"))) {
       // a type or profile asked of a Reference is asked of what it points to
       segs = new ArrayList<>(segs);
@@ -4440,6 +5683,15 @@ final class Profile {
           urls.add(split(str(u), "|").get(0));
         }
         types.add(t.get("code"));
+      }
+      if (types.contains("Resource") || types.contains("DomainResource")) {
+        // any resource, as its profiles constrain it (a Bundle entry's resource)
+        for (String u : urls) {
+          Object ty = get(b.sdByUrl(u), "type");
+          if (ty != null) {
+            types.add(ty);
+          }
+        }
       }
     }
     Set<String> profiles = new LinkedHashSet<>();
@@ -4590,12 +5842,20 @@ final class Profile {
       }
     }
     if (res.isEmpty() && eq(d.get("type"), "profile")) {
+      // a profile discriminator on a primitive part (identifier.system) means the datatype profile of the whole value
+      List<Object> pool = new ArrayList<>();
       for (Object g : got) {
         if (g instanceof Map) {
-          for (String u : sk.profiles()) {
-            if (conforms(g, u)) {
-              return true;
-            }
+          pool.add(g);
+        }
+      }
+      if (pool.isEmpty() && !got.isEmpty()) {
+        pool.add(v);
+      }
+      for (Object g : pool) {
+        for (String u : sk.profiles()) {
+          if (conforms(g, u)) {
+            return true;
           }
         }
       }

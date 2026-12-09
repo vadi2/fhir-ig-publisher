@@ -170,16 +170,7 @@ public class ClinicalViews {
       models.add(buildView(b, v, cfg.get("profiles")));
     }
     Map<String, Object> pkg = b.pkg;
-    // a package without a title: the last part of its id that is not a FHIR version, as words
-    String name = "";
-    List<String> parts = split(str(or(pkg.get("name"), "")), ".");
-    for (int i = parts.size() - 1; i >= 0; i--) {
-      if (!fullmatch("r\\d+b?|stu\\d|fhir", parts.get(i))) {
-        name = parts.get(i);
-        break;
-      }
-    }
-    Object guide = or(cfg.get("guideName"), b.ig.get("title"), b.ig.get("name"), pkg.get("title"), !name.isEmpty() ? humanize(name) : "this guide");
+    Object guide = or(cfg.get("guideName"), b.ig.get("title"), b.ig.get("name"), pkg.get("title"), packageWords(pkg.get("name"), pkg.get("description")), "this guide");
     Map<String, Object> meta = new LinkedHashMap<>();
     meta.put("title", T(cfg.get("title")) ? cfg.get("title") : sameLang(LANG.get(), "en") ? str(guide) + " clinical views" : "");
     meta.put("intro", get(cfg, "intro", ""));
@@ -428,7 +419,7 @@ public class ClinicalViews {
               names.add(b.titleFor(str(t)));
             }
           }
-          String joined = String.join(" / ", names);
+          String joined = b.targetText(new ArrayList<>(names));
           sec.put("target", !joined.isEmpty() ? joined : b.titleFor(str(p.sd.get("url"))));
         }
       } else {
@@ -532,6 +523,8 @@ public class ClinicalViews {
     model.put("base", b.baseOf(sd));
     model.put("example", main.exampleRef);
     model.put("examplePage", b.examplePage(main.exampleRef, main.example));
+    // what the example is, for readers, in place of its Type/id
+    model.put("exampleName", T(main.example) ? or(clip(str(or(b.summarize(main.example, null), "")), 80), null) : null);
     model.put("root", dict("label", get(view, "rootLabel", view.get("title")), "type", "group", "card", "1..1", "children", sections));
     Profile whole = null;
     if (!eq(view.get("kind"), "use-case")) {
@@ -569,7 +562,8 @@ public class ClinicalViews {
       if (refs.size() > 1) {
         List<Object> exs = new ArrayList<>();
         for (String r : refs) {
-          exs.add(listOf(r, b.examplePage(r, main.example)));
+          Map<String, Object> x = b.findInstance(r, main.example);
+          exs.add(listOf(r, b.examplePage(r, main.example), x != null ? clip(str(or(b.summarize(x, null), "")), 80) : null));
         }
         model.put("examples", exs);
       }
@@ -642,11 +636,27 @@ public class ClinicalViews {
         boolean placed = false;
         for (Map<K, List<Map<String, Object>>> sh : eid.equals(root) ? List.<Map<K, List<Map<String, Object>>>>of() : shown) {
           // Key elements leave out technical elements, and their rules with them
-          if (sh == shown.get(0) && p.byId.containsKey(eid) && isTechnical(p.byId.get(eid))) {
+          if (sh == shown.get(0) && p.byId.containsKey(eid) && p.technical(p.byId.get(eid))) {
             continue;
           }
           Hits hs = hits(sh, p, eid);
           if (hs.nodes().isEmpty()) {
+            continue;
+          }
+          // a slice's rule is not shown above it, on the element it slices, where it would read as a rule on every repeat, e.g. a
+          // Bundle's Observation entry rule on all its entries; a choice's type slices are the choice itself
+          List<String> fsegs = split(field, ".");
+          List<String> asegs = split(hs.at(), ".");
+          boolean above = false;
+          if (asegs.size() <= fsegs.size()) {
+            for (int i = asegs.size() - 1; i < fsegs.size(); i++) {
+              String sg = fsegs.get(i);
+              if ((i >= asegs.size() || !sg.equals(asegs.get(i))) && sg.contains(":") && !sg.contains("[x]:")) {
+                above = true;
+              }
+            }
+          }
+          if (above) {
             continue;
           }
           // a choice drawn as a group with a part per type shares its path: the rule goes on the group
@@ -666,16 +676,12 @@ public class ClinicalViews {
               continue;
             }
             placed = true;
-            if (!list(n, "values").contains(note)) {
-              ((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>())).add(note);
-            }
+            addRule((List<Object>) n.computeIfAbsent("values", z -> new ArrayList<>()), note);
           }
         }
         if (!placed) {
           String at = eid.equals(root) ? "" : name + ": ";
-          if (!rules.contains(head + at + text)) {
-            rules.add(head + at + text);
-          }
+          addRule((List<Object>) (List<?>) rules, head + at + text);
         }
       }
     }
@@ -742,6 +748,20 @@ public class ClinicalViews {
     return T(title) && !eq(title, pid) ? str(title) + " (" + pid + ")" : pid;
   }
 
+  /** Adds a rule to a list once: a rule stated both as a warning and as an error is listed once, as the error. */
+  static void addRule(List<Object> out, String note) {
+    String weak = note + " (recommended)";
+    if (out.contains(note) || note.endsWith(" (recommended)") && out.contains(note.substring(0, note.length() - 14))) {
+      return;
+    }
+    int at = out.indexOf(weak);
+    if (at >= 0) {
+      out.set(at, note);
+    } else {
+      out.add(note);
+    }
+  }
+
   record Hits(List<Map<String, Object>> nodes, String at) {
   }
 
@@ -787,6 +807,154 @@ public class ClinicalViews {
    */
   static void undouble(Map<String, Object> tree, Map<Id, Profile> owner) {
     undoubleVisit(tree, new HashSet<>(), owner);
+    // a description that only names a value shown, as an identifier slice's 'Type: ...', or the value set, also after its 'Metadata:'
+    walk(tree, n -> {
+      if (named(n).contains(textKey(n.get("desc"))) && undoubleTexts(n, owner).stream().anyMatch(t -> eq(t.text(), n.get("desc")))) {
+        n.put("desc", "");
+      }
+    });
+    // a part of a slice that shows only its base text, as each component slice's code 'Describes what was observed', shows it once:
+    // not when the element's own part shows it, else on the first slice's part only
+    Map<K, List<Map<String, Object>>> cousins = new LinkedHashMap<>();
+    walk(tree, n -> {
+      if (T(textKey(n.get("desc")))) {
+        cousins.computeIfAbsent(new K(sub(":[^.]+", "", str(or(n.get("path"), ""))), textKey(n.get("desc"))), z -> new ArrayList<>()).add(n);
+      }
+    });
+    for (Map.Entry<K, List<Map<String, Object>>> en : cousins.entrySet()) {
+      List<Map<String, Object>> ns = en.getValue();
+      List<Map<String, Object>> parts = new ArrayList<>();
+      for (Map<String, Object> n : ns) {
+        if (rpartition(str(or(n.get("path"), "")), ".")[0].contains(":") && undoubleBase(n, owner).contains(en.getKey().b())) {
+          parts.add(n);
+        }
+      }
+      for (Map<String, Object> n : parts.subList(parts.size() == ns.size() ? 1 : 0, parts.size())) {
+        n.put("desc", "");
+      }
+    }
+  }
+
+  private static Set<String> named(Map<String, Object> n) {
+    List<Object> vs = new ArrayList<>();
+    if (n.get("vs") instanceof Map) {
+      vs.add(n.get("vs"));
+      vs.addAll(list(n.get("vs"), "also"));
+    }
+    List<Object> texts = new ArrayList<>();
+    for (Object x : list(n, "values")) {
+      if (x instanceof String && ((String) x).contains(": ")) {
+        texts.add(((String) x).split(": ", 2)[1]);
+      }
+    }
+    for (Object v : vs) {
+      texts.add(get(v, "title"));
+      texts.add(sub("^\\w+:\\s*", "", str(or(get(v, "title"), ""))));
+    }
+    Set<String> out = new HashSet<>();
+    for (Object x : texts) {
+      if (x instanceof String) {
+        out.add(textKey(x));
+      }
+    }
+    return out;
+  }
+
+  /** The texts an element inherits from the base resource's element, as Bundle.entry's 'Entry in the bundle'. */
+  private static Set<String> undoubleBase(Map<String, Object> n, Map<Id, Profile> owner) {
+    Profile p = owner.get(new Id(n));
+    Map<String, Object> e = p != null ? p.byId.get(n.get("path")) : null;
+    Map<String, Object> core = T(e) && !p.types(e).equals(List.of("Extension")) ? p.coreElement(e) : null;
+    Set<String> out = new HashSet<>();
+    if (core != null) {
+      out.add(textKey(core.get("short")));
+      out.add(textKey(core.get("definition")));
+    }
+    out.remove("");
+    return out;
+  }
+
+  /**
+   * Slices of one element that all show one text show it once: on their element when it shows nothing or only its base text,
+   * nowhere when it or one above shows it or when it is the base text; else on every one, not just the first. Moved or dropped,
+   * each slice shows instead a text of its own that the others do not share, if it has one.
+   */
+  private static Set<Id> twins(Map<String, Object> n, Set<String> above, Map<Id, Profile> owner) {
+    Map<String, List<Map<String, Object>>> groups = new LinkedHashMap<>();
+    Set<Id> kept = new HashSet<>();
+    for (Map<String, Object> c : maps(n, "children")) {
+      if (rpartition(str(or(c.get("path"), "")), ".")[2].contains(":")) {
+        groups.computeIfAbsent(sub(":[^.]+", "", str(c.get("path"))), z -> new ArrayList<>()).add(c);
+      }
+    }
+    for (Map.Entry<String, List<Map<String, Object>>> en : groups.entrySet()) {
+      String element = en.getKey();
+      List<Map<String, Object>> said = new ArrayList<>();
+      for (Map<String, Object> c : en.getValue()) {
+        if (T(textKey(c.get("desc")))) {
+          said.add(c);
+        }
+      }
+      if (said.size() < 2) {
+        continue;
+      }
+      Set<String> keys = new HashSet<>();
+      boolean listed = true;
+      for (Map<String, Object> c : said) {
+        keys.add(textKey(c.get("desc")));
+        listed &= undoubleTexts(c, owner).stream().anyMatch(t -> eq(t.text(), c.get("desc")));
+      }
+      if (keys.size() > 1 || !listed) {
+        continue;
+      }
+      String key = textKey(said.get(0).get("desc"));
+      Object text = said.get(0).get("desc");
+      String mine = textKey(n.get("desc"));
+      boolean inherited = true;
+      for (Map<String, Object> c : said) {
+        inherited &= undoubleBase(c, owner).contains(key);
+      }
+      boolean aboveThem = T(n.get("path")) && sub(":[^.]+", "", str(n.get("path"))).equals(element);
+      if (above.contains(key) || key.equals(mine)) {
+        // shown already
+      } else if (aboveThem && (mine.isEmpty() || undoubleBase(n, owner).contains(mine) && !inherited)) {
+        n.put("desc", text);
+      } else if (!inherited) {
+        for (Map<String, Object> c : said) {
+          kept.add(new Id(c));
+        }
+        continue;
+      }
+      // each takes a text of its own that the others do not share, or none
+      Set<String> seen = new HashSet<>(above);
+      seen.add(textKey(n.get("desc")));
+      seen.add(key);
+      for (Profile.DescText t : undoubleTexts(n, owner)) {
+        if (t.own()) {
+          seen.add(textKey(t.text()));
+        }
+      }
+      List<Object> alts = new ArrayList<>();
+      for (Map<String, Object> c : said) {
+        Set<String> skip = new HashSet<>(seen);
+        skip.addAll(undoubleBase(c, owner));
+        Object alt = "";
+        for (Profile.DescText t : undoubleTexts(c, owner)) {
+          if (t.own() && !skip.contains(textKey(t.text()))) {
+            alt = t.text();
+            break;
+          }
+        }
+        alts.add(alt);
+      }
+      for (int i = 0; i < said.size(); i++) {
+        String ak = textKey(alts.get(i));
+        long count = alts.stream().filter(a -> textKey(a).equals(ak)).count();
+        said.get(i).put("desc", count == 1 ? alts.get(i) : "");
+        kept.add(new Id(said.get(i)));
+      }
+    }
+    return kept;
   }
 
   private static List<Profile.DescText> undoubleTexts(Map<String, Object> n, Map<Id, Profile> owner) {
@@ -796,6 +964,7 @@ public class ClinicalViews {
   }
 
   private static void undoubleVisit(Map<String, Object> n, Set<String> above, Map<Id, Profile> owner) {
+    Set<Id> kept = twins(n, above, owner);
     // only the descriptions this tree shows count as repeated: an element left out of it, such as a choice shown only as its
     // type slice, does not take its text from the part
     Set<String> here = new HashSet<>(above);
@@ -819,7 +988,7 @@ public class ClinicalViews {
       for (Profile.DescText t : mine) {
         listedMine |= eq(t.text(), c.get("desc"));
       }
-      if (!key.isEmpty() && (mine.isEmpty() || listedMine)) {
+      if (!key.isEmpty() && !kept.contains(new Id(c)) && (mine.isEmpty() || listedMine)) {
         Set<String> same = new HashSet<>(here);
         for (Map.Entry<String, Set<String>> en : sibs.entrySet()) {
           if (en.getValue().contains(element)) {
