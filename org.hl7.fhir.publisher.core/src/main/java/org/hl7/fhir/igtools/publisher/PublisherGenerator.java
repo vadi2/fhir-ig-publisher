@@ -4727,7 +4727,7 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
       String codes = codeFiles.isEmpty() ? null : data + "codes/";
       for (Map.Entry<String, String> f : codeFiles.entrySet()) {
         FileUtilities.createDirectory(Utilities.path(pf.tempDir, "clinical-views-data", "codes"));
-        FileUtilities.stringToFile(f.getValue(), Utilities.path(pf.tempDir, "clinical-views-data", "codes", f.getKey()));
+        writeClinicalViewsFile(f.getValue(), Utilities.path(pf.tempDir, "clinical-views-data", "codes", f.getKey()));
       }
       Map<String, String> files = ClinicalViews.siteFiles(byLang.get(langs.get(0)), codes);
       Map<String, Map<String, String>> folders = new LinkedHashMap<>();
@@ -4741,17 +4741,25 @@ public class PublisherGenerator extends PublisherBase implements BaseRenderer.Re
         FileUtilities.createDirectory(dir.getKey());
         for (Map.Entry<String, String> f : dir.getValue().entrySet()) {
           if (f.getKey().startsWith(data)) {
-            FileUtilities.stringToFile(f.getValue(), Utilities.path(dir.getKey(), f.getKey().substring(data.length())));
+            writeClinicalViewsFile(f.getValue(), Utilities.path(dir.getKey(), f.getKey().substring(data.length())));
           }
         }
       }
       for (Map.Entry<String, String> f : files.entrySet()) {
         if (!f.getKey().startsWith(data)) {
-          FileUtilities.stringToFile(f.getValue(), Utilities.path(pf.tempDir, f.getKey()));
+          writeClinicalViewsFile(f.getValue(), Utilities.path(pf.tempDir, f.getKey()));
         }
       }
     } catch (Exception e) {
       pf.errors.add(new ValidationMessage(ValidationMessage.Source.Publisher, ValidationMessage.IssueType.EXCEPTION, "clinical-views", "Unable to generate the clinical views: "+e.getMessage(), ValidationMessage.IssueSeverity.ERROR));
+    }
+  }
+
+  /** the views' data scripts are the publisher's own (the data is json), so pages may load them */
+  private void writeClinicalViewsFile(String content, String path) throws IOException {
+    FileUtilities.stringToFile(content, path);
+    if (path.endsWith(".js")) {
+      TrustedScripts.addContent(content);
     }
   }
 
