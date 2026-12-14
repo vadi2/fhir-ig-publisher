@@ -523,6 +523,7 @@ public class PublisherProcessor extends PublisherBase  {
 
   private void validateExpressions(FetchedFile f, StructureDefinition sd, FetchedResource r) {
     FHIRPathEngine fpe = new FHIRPathEngine(this.pf.context);
+    fpe.setFhirPathTypesCaseInsensitive(this.pf.fhirPathTypesCaseInsensitive);
     for (ElementDefinition ed : sd.getSnapshot().getElementList()) {
       for (ElementDefinition.ElementDefinitionConstraintComponent inv : ed.getConstraintList()) {
         validateExpression(f, sd, fpe, ed, inv, r);
@@ -1044,9 +1045,9 @@ public class PublisherProcessor extends PublisherBase  {
             res.getExtension().remove(statusExt);
             addExtension = true;
 
-          } else if (status.getValue() == parentStatus.getValue()) {
-            if (fmm.getExtensionsByUrl(ExtensionDefinitions.EXT_FMM_DERIVED).size() < FMM_DERIVATION_MAX)
-              fmm.addExtension(ExtensionDefinitions.EXT_FMM_DERIVED, new CanonicalType(parentCanonical));
+          } else if (status.getValue().equals(parentStatus.getValue())) {
+            if (status.getExtensionsByUrl(ExtensionDefinitions.EXT_FMM_DERIVED).size() < FMM_DERIVATION_MAX)
+              status.addExtension(ExtensionDefinitions.EXT_FMM_DERIVED, new CanonicalType(parentCanonical));
 
           }
         }
@@ -1999,6 +2000,7 @@ public class PublisherProcessor extends PublisherBase  {
 
   public void checkSignBundles() throws Exception {
     log("Checking for Bundles to sign");
+    this.pf.signer.setAgentWho(pf.getSignatureAgentWho());
     for (FetchedFile f : pf.changeList) {
       for (FetchedResource r : f.getResources()) {
         if ("Bundle".equals(r.fhirType())) {

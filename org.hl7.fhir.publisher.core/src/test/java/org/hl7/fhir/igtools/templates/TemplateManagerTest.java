@@ -52,6 +52,11 @@ class TemplateManagerTest {
     return dir.resolve("fhir-settings.json").toString();
   }
 
+  /** the user's settings allow ig.ini to override templates with local folders (template development) */
+  private void allowOverrides() throws IOException {
+    write("fhir-settings.json", "{\"" + LocalTemplateTrust.ALLOW_OVERRIDES + "\": true}");
+  }
+
   private String folder(String path) {
     return dir.resolve(path).toFile().getAbsolutePath();
   }
@@ -78,7 +83,8 @@ class TemplateManagerTest {
     write("template/config.json", "{\"script\": \"scripts/ant.xml\", \"otherScripts\": [], \"targets\": {\"onLoad\": \"onLoad\"}}");
     write("template/scripts/ant.xml", "<project name=\"test\">\n<touch file=\"" + marker + "\"/>\n<target name=\"onLoad\"/>\n</project>\n");
     if (!autoMode) {
-      write("fhir-settings.json", "{\"trustedTemplates\": [\"#template\"]}"); // locally, the user has said they trust it
+      // locally, the user has said they trust it (by its folder)
+      write("fhir-settings.json", "{\"trustedTemplates\": [\"" + folder("template").replace("\\", "\\\\") + "\"]}");
     }
 
     Template template = manager().loadTemplate("#template", dir.toString(), "x.y", autoMode, false, false);
@@ -194,7 +200,9 @@ class TemplateManagerTest {
 
     FHIRException e = assertThrows(FHIRException.class, () -> manager().loadTemplate("#template", dir.toString(), "x.y", false, false, false));
 
-    assertTrue(e.getMessage().contains("'-trust-template #template'"), e.getMessage());
+    // the template is named by its folder, not '#template', which is a different template in every IG
+    assertTrue(e.getMessage().contains("The template '" + folder("template") + "' runs scripts"), e.getMessage());
+    assertTrue(e.getMessage().contains("'-trust-template \"" + folder("template") + "\"'"), e.getMessage()); // quoted: it may have spaces
     assertTrue(e.getMessage().contains("'-trust-template all'"), e.getMessage());
     assertTrue(e.getMessage().contains(settingsFile()), e.getMessage());
     assertFalse(Files.exists(marker));
@@ -211,7 +219,9 @@ class TemplateManagerTest {
     tm.loadTemplate("#template", dir.toString(), "x.y", false, false, false);
 
     assertTrue(Files.exists(marker));
-    assertTrue(LocalTemplateTrust.isTrusted(settingsFile(), "#template"));
+    // recorded by its folder, even if the user named it as the IG does
+    assertTrue(LocalTemplateTrust.isTrusted(settingsFile(), folder("template")));
+    assertEquals(trust.equals("all"), LocalTemplateTrust.isTrusted(settingsFile(), "#template"));
     // and the next run doesn't need it
     manager().loadTemplate("#template", dir.toString(), "x.y", false, false, false);
   }
@@ -230,10 +240,222 @@ class TemplateManagerTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"'#template', '#template'", "my.template#1.0.0, my.template", "my.template, my.template",
-      "https://github.com/org/repo, https://github.com/org/repo", "'#my-folder', '#my-folder'"})
+  @CsvSource({"my.template#1.0.0, my.template", "my.template, my.template",
+      "https://github.com/org/repo, https://github.com/org/repo"})
   void aTemplateIsTrustedLocallyByItsIdWithoutAVersion(String template, String id) {
-    assertEquals(id, TemplateManager.trustId(template));
+    assertEquals(id, TemplateManager.trustId(template, dir.toString()));
+  }
+
+  /** a template in the IG's folders is trusted by its absolute folder: '#template' is a different template in every IG */
+  @ParameterizedTest
+  @CsvSource({"'#template', template", "'#my-folder', my-folder", "'#sub/../my-folder', my-folder"})
+  void aTemplateInTheIGsFoldersIsTrustedLocallyByItsAbsoluteFolder(String template, String folder) {
+    assertEquals(folder(folder), TemplateManager.trustId(template, dir.toString()));
+  }
+
+  /** trusting another IG's #template doesn't trust this IG's #template */
+  @Test
+  void locallyTrustingTheSameNameInAnotherIGDoesNotRunThisOne() throws IOException {
+    Path marker = scriptedInPlaceTemplate();
+    LocalTemplateTrust.addTrust(settingsFile(), folder("other-ig/template"));
+    LocalTemplateTrust.addTrust(settingsFile(), "#template"); // as recorded before trust was by folder
+
+    assertThrows(FHIRException.class, () -> manager().loadTemplate("#template", dir.toString(), "x.y", false, false, false));
+
+    assertFalse(Files.exists(marker));
+  }
+
+  /** -trust-template with the folder that the refusal names, as it tells the user to */
+  @Test
+  void locallyTrustTemplateByTheFolderTheRefusalNames() throws IOException {
+    Path marker = scriptedInPlaceTemplate();
+    TemplateManager tm = manager();
+    tm.setTrustTemplate(folder("template"));
+
+    tm.loadTemplate("#template", dir.toString(), "x.y", false, false, false);
+
+    assertTrue(Files.exists(marker));
+    assertTrue(LocalTemplateTrust.isTrusted(settingsFile(), folder("template")));
+  }
+
+  /** the same scripted template (see scriptedInPlaceTemplate()) in the IG at ig, and the IG's copy at copy */
+  private Path scriptedTemplateInIGAndCopy(String ig, String copy) throws IOException {
+    Path marker = dir.resolve("marker.txt");
+    for (String f : new String[] {ig, copy}) {
+      write(f + "/template/config.json", "{\"script\": \"scripts/ant.xml\", \"otherScripts\": [], \"targets\": {\"onLoad\": \"onLoad\"}}");
+      write(f + "/template/scripts/ant.xml", "<project name=\"test\">\n<touch file=\"" + marker + "\"/>\n<target name=\"onLoad\"/>\n</project>\n");
+    }
+    return marker;
+  }
+
+  private TemplateManager managerForCopyOf(String ig) {
+    TemplateManager tm = manager();
+    tm.setSourceFolder(folder(ig));
+    return tm;
+  }
+
+  /**
+   * A publication build builds a copy of the IG: its own template is trusted as the one in the folder it was copied
+   * from, which is what the user trusted
+   */
+  @Test
+  void aCopysTemplateIsTrustedAsTheTemplateItWasCopiedFrom() throws IOException {
+    Path marker = scriptedTemplateInIGAndCopy("ig", "copy");
+    LocalTemplateTrust.addTrust(settingsFile(), folder("ig/template"));
+
+    managerForCopyOf("ig").loadTemplate("#template", folder("copy"), "x.y", false, false, false);
+
+    assertTrue(Files.exists(marker));
+  }
+
+  /** ... but only if it's still the same: otherwise, trusting one template would let a different one run */
+  @ParameterizedTest
+  @ValueSource(strings = {"changed", "added", "removed"})
+  void aCopysTemplateThatIsDifferentIsNotTrustedAsTheTemplateItWasCopiedFrom(String change) throws IOException {
+    Path marker = scriptedTemplateInIGAndCopy("ig", "copy");
+    switch (change) {
+      case "changed": write("copy/template/scripts/ant.xml", "<project name=\"other\"/>"); break;
+      case "added": write("copy/template/scripts/more.xml", "<project name=\"other\"/>"); break;
+      default: write("ig/template/scripts/more.xml", "<project name=\"other\"/>"); break; // in the IG, not the copy
+    }
+    LocalTemplateTrust.addTrust(settingsFile(), folder("ig/template"));
+
+    FHIRException e = assertThrows(FHIRException.class, () -> managerForCopyOf("ig").loadTemplate("#template", folder("copy"), "x.y", false, false, false));
+
+    assertTrue(e.getMessage().contains("The template '" + folder("copy/template") + "' runs scripts"), e.getMessage());
+    assertFalse(Files.exists(marker));
+  }
+
+  /** .git isn't copied for a publication build, so it doesn't count as a difference */
+  @Test
+  void aCopysTemplateIsTheSameWithoutGit() throws IOException {
+    Path marker = scriptedTemplateInIGAndCopy("ig", "copy");
+    write("ig/template/.git/HEAD", "ref: refs/heads/main");
+    LocalTemplateTrust.addTrust(settingsFile(), folder("ig/template"));
+
+    managerForCopyOf("ig").loadTemplate("#template", folder("copy"), "x.y", false, false, false);
+
+    assertTrue(Files.exists(marker));
+  }
+
+  /** -trust-template in a publication run records the template it was copied from, not the copy, which is temporary */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void trustingACopysTemplateRecordsTheTemplateItWasCopiedFrom(boolean byFolder) throws IOException {
+    Path marker = scriptedTemplateInIGAndCopy("ig", "copy");
+    TemplateManager tm = managerForCopyOf("ig");
+    tm.setTrustTemplate(byFolder ? folder("ig/template") : "#template");
+
+    tm.loadTemplate("#template", folder("copy"), "x.y", false, false, false);
+
+    assertTrue(Files.exists(marker));
+    assertTrue(LocalTemplateTrust.isTrusted(settingsFile(), folder("ig/template")));
+    assertFalse(LocalTemplateTrust.isTrusted(settingsFile(), folder("copy/template")));
+  }
+
+  /** without the folder it was copied from, a copy's template is just a template in another folder */
+  @Test
+  void aTemplateIsNotTrustedAsATemplateInAnotherFolder() throws IOException {
+    Path marker = scriptedTemplateInIGAndCopy("ig", "copy");
+    LocalTemplateTrust.addTrust(settingsFile(), folder("ig/template"));
+
+    assertThrows(FHIRException.class, () -> manager().loadTemplate("#template", folder("copy"), "x.y", false, false, false));
+
+    assertFalse(Files.exists(marker));
+  }
+
+  /** an absolute path is kept as it is (normalised): a # in a folder name isn't a version */
+  @Test
+  void anAbsolutePathIsTrustedAsItIsEvenWithAHashInIt() {
+    assertEquals(folder("c#-igs/ig/template"), TemplateManager.trustId(folder("c#-igs/ig/sub/../template"), dir.toString()));
+  }
+
+  /** a template in a local folder that the IG names by a relative path (template = my-template, not #my-template) */
+  private void localFolderTemplateWithActiveContent() throws IOException {
+    write("my-template/package/package.json", "{\"name\": \"my.template\", \"version\": \"1.0.0\", \"type\": \"fhir.template\"}");
+    write("my-template/package/scripts/groupings.txt", "x");
+    write("my-template/package/$root/config.json", "{}");
+  }
+
+  /**
+   * a template in a local folder named by a relative path is trusted by its absolute folder, as #folder is: the same
+   * relative name is a different template in every IG, so trusting it by that name (as was recorded before) doesn't
+   * trust this one
+   */
+  @Test
+  void aLocalFolderTemplateIsTrustedLocallyByItsAbsoluteFolder() throws IOException {
+    localFolderTemplateWithActiveContent();
+    LocalTemplateTrust.addTrust(settingsFile(), "my-template");
+
+    FHIRException e = assertThrows(FHIRException.class, () -> manager().loadTemplate("my-template", dir.toString(), "x.y", false, false, false));
+
+    assertTrue(e.getMessage().contains("The template '" + folder("my-template") + "' runs scripts"), e.getMessage());
+    assertTrue(e.getMessage().contains("'-trust-template \"" + folder("my-template") + "\"'"), e.getMessage());
+  }
+
+  /** -trust-template can name a local folder template as the IG does, or by its folder: either way, it's recorded by its folder */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aLocalFolderTemplateCanBeTrustedAsTheIGNamesItOrByItsFolder(boolean byFolder) throws IOException {
+    localFolderTemplateWithActiveContent();
+    TemplateManager tm = manager();
+    tm.setTrustTemplate(byFolder ? folder("my-template") : "my-template");
+
+    tm.loadTemplate("my-template", dir.toString(), "x.y", false, false, false);
+
+    assertTrue(LocalTemplateTrust.isTrusted(settingsFile(), folder("my-template")));
+    assertFalse(LocalTemplateTrust.isTrusted(settingsFile(), "my-template"));
+    // and the next run doesn't need it
+    manager().loadTemplate("my-template", dir.toString(), "x.y", false, false, false);
+  }
+
+  /**
+   * Everything that makes the template active content is reported together: content in scripts/ as well as the file
+   * extensions. A pre-compressed copy is judged as the file it's a copy of, and .DS_Store is ignored
+   */
+  @Test
+  void scriptsContentAndExtensionsAreAllReported() throws IOException {
+    write("template/config.json", "{}");
+    write("template/.DS_Store", "x");
+    write("template/content/.DS_Store", "x");
+    write("template/content/assets/css/x.css.gz", "x");
+    write("template/content/assets/css/x.css.br", "x");
+    write("template/content/assets/js/x.js", "var x;");
+    write("template/content/assets/js/x.js.gz", "x");
+    write("template/scripts/onGenerate.final.xslt", "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"/>");
+
+    Template template = manager().loadTemplate("#template", dir.toString(), "x.y", true, false, false);
+
+    assertFalse(template.canExecute());
+    assertTrue(template.getUntrustedReason().contains("(reason: Template has content in scripts/ (scripts/onGenerate.final.xslt); Template has file extensions: [.js, .js.gz])"),
+        template.getUntrustedReason());
+  }
+
+  /** a template whose only extras are .DS_Store files and compressed copies of harmless files has no active content */
+  @Test
+  void dsStoreAndCompressedHarmlessFilesAreNotActiveContent() throws IOException {
+    write("template/config.json", "{}");
+    write("template/.DS_Store", "x");
+    write("template/content/assets/css/x.css.gz", "x");
+    write("template/content/assets/css/x.css.br", "x");
+    write("template/content/my.folder/notes.txt", "x");
+
+    Template template = manager().loadTemplate("#template", dir.toString(), "x.y", true, false, false);
+
+    assertTrue(template.canExecute(), template.getUntrustedReason());
+  }
+
+  /** every file extension that makes the template active content is reported, not just the first one found */
+  @Test
+  void allTheActiveFileExtensionsAreReported() throws IOException {
+    write("template/config.json", "{}");
+    write("template/content/assets/js/x.js", "var x;");
+    write("template/content/assets/transform.xslt", "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"/>");
+
+    Template template = manager().loadTemplate("#template", dir.toString(), "x.y", true, false, false);
+
+    assertFalse(template.canExecute());
+    assertTrue(template.getUntrustedReason().contains("Template has file extensions: [.js, .xslt]"), template.getUntrustedReason());
   }
 
   /**
@@ -314,6 +536,7 @@ class TemplateManagerTest {
   void anOverrideWithABrokenPackageIsStillALocalFolder() throws IOException {
     write("override/package/package.json", "{ not json");
     write("ig.ini", "[IG]\nig = input/ig.xml\ntemplate = my.template#1.0.0\nmy.template = override\n");
+    allowOverrides();
     TemplateManager tm = manager();
     tm.loadTemplateOverrides(new IniFile(dir.resolve("ig.ini").toString()), dir.toString());
     assertBrokenJson(assertThrows(Exception.class, () -> tm.loadTemplate("my.template#1.0.0", dir.toString(), "x.y", false, false, false)));
@@ -324,6 +547,7 @@ class TemplateManagerTest {
   @Test
   void theOverrideFoldersAreTheFoldersIgIniNames(@TempDir Path other) throws IOException {
     write("ig.ini", "[IG]\nig = input/ig.xml\ntemplate = my.template#1.0.0\nmy.template = override\nother.template#1.0.0 = " + other + "\n");
+    allowOverrides();
     TemplateManager tm = manager();
     tm.loadTemplateOverrides(new IniFile(dir.resolve("ig.ini").toString()), dir.toString());
     assertEquals(List.of(folder("override"), other.toFile().getAbsolutePath()), tm.getTemplateOverrideFolders(false));
@@ -341,10 +565,12 @@ class TemplateManagerTest {
     write("template-src/package/package.json", "{ not json");
     write("ig/ig.ini", "[IG]\nig = input/ig.xml\ntemplate = my.template#1.0.0\nmy.template = " + folder("template-src") + "\n");
     String ig = folder("ig");
+    allowOverrides();
+    // the overrides are read (with the settings, in the user's .fhir folder) before the build is limited to the IG's folders
+    TemplateManager tm = manager();
+    tm.loadTemplateOverrides(new IniFile(dir.resolve("ig/ig.ini").toString()), ig);
     try {
       ManagedFileAccess.setAllowedPaths(List.of(ig));
-      TemplateManager tm = manager();
-      tm.loadTemplateOverrides(new IniFile(dir.resolve("ig/ig.ini").toString()), ig);
       Exception e = assertThrows(Exception.class, () -> tm.loadTemplate("my.template#1.0.0", ig, "x.y", false, false, false));
       assertTrue(e.getMessage().contains("cannot be accessed by policy"), e.getMessage());
 
@@ -355,6 +581,82 @@ class TemplateManagerTest {
     } finally {
       ManagedFileAccess.setAllowedPaths(Collections.emptyList());
     }
+  }
+
+  /**
+   * A template the IG names by a folder outside the folders the build is limited to (template = D:\\templates\\x,
+   * ../templates/x, #../templates/x) is like an override: it's read only if the user's settings say
+   * "allow-template-overrides": true, and then the build is allowed to read it. The load gets as far as the (broken)
+   * package.json, so the folder was read
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"absolute", "../template-src", "#../template-src"})
+  void aTemplateFolderOutsideTheIGIsReadOnlyIfTheSettingsAllowIt(String template) throws IOException {
+    write("template-src/package/package.json", "{ not json");
+    write("ig/ig.ini", "[IG]\nig = input/ig.xml\n");
+    String ig = folder("ig");
+    String name = template.equals("absolute") ? folder("template-src") : template;
+    try {
+      ManagedFileAccess.setAllowedPaths(List.of(ig));
+      Exception e = assertThrows(Exception.class, () -> manager().loadTemplate(name, ig, "x.y", false, false, false));
+      assertTrue(e.getMessage().contains("outside the IG's folder"), e.getMessage());
+      assertTrue(e.getMessage().contains("\"allow-template-overrides\": true"), e.getMessage());
+
+      allowOverrides();
+      assertBrokenJson(assertThrows(Exception.class, () -> manager().loadTemplate(name, ig, "x.y", false, false, false)));
+      assertTrue(ManagedFileAccess.inAllowedPaths(folder("template-src")));
+    } finally {
+      ManagedFileAccess.setAllowedPaths(Collections.emptyList());
+    }
+  }
+
+  /** on the ci-build, a template outside the IG's folder isn't read, whatever the settings say */
+  @Test
+  void aTemplateFolderOutsideTheIGIsNeverReadOnTheCiBuild() throws IOException {
+    write("template-src/package/package.json", "{ not json");
+    String ig = folder("ig");
+    Files.createDirectories(dir.resolve("ig"));
+    allowOverrides();
+    try {
+      ManagedFileAccess.setAllowedPaths(List.of(ig));
+      Exception e = assertThrows(Exception.class, () -> manager().loadTemplate(folder("template-src"), ig, "x.y", true, false, false));
+      assertTrue(e.getMessage().contains("the ci-build only uses templates in the IG's own folders"), e.getMessage());
+      assertFalse(ManagedFileAccess.inAllowedPaths(folder("template-src")));
+    } finally {
+      ManagedFileAccess.setAllowedPaths(Collections.emptyList());
+    }
+  }
+
+  /** ig.ini comes with the IG: its template overrides are only used if the user's own settings say so */
+  @ParameterizedTest
+  @ValueSource(strings = {"", "{}", "{\"allow-template-overrides\": false}", "{ not json"})
+  void templateOverridesAreIgnoredUnlessTheSettingsAllowThem(String settings) throws IOException {
+    write("ig.ini", "[IG]\nig = input/ig.xml\ntemplate = my.template#1.0.0\nmy.template = override\n");
+    if (!settings.isEmpty()) {
+      write("fhir-settings.json", settings);
+    }
+    TemplateManager tm = manager();
+
+    tm.loadTemplateOverrides(new IniFile(dir.resolve("ig.ini").toString()), dir.toString());
+
+    assertTrue(tm.getTemplateOverrideFolders(false).isEmpty());
+  }
+
+  /** a template loaded from an override is the developer's own: the active content rules don't apply to it */
+  @Test
+  void anOverriddenTemplateWithActiveContentRunsWithoutBeingTrusted() throws IOException {
+    write("override/package/package.json", "{\"name\": \"my.template\", \"version\": \"1.0.0\", \"type\": \"fhir.template\"}");
+    write("override/package/$root/config.json", "{}");
+    write("override/package/scripts/groupings.txt", "x");
+    write("ig.ini", "[IG]\nig = input/ig.xml\ntemplate = my.template#1.0.0\nmy.template = override\n");
+    allowOverrides();
+    TemplateManager tm = manager();
+    tm.loadTemplateOverrides(new IniFile(dir.resolve("ig.ini").toString()), dir.toString());
+
+    Template template = tm.loadTemplate("my.template#1.0.0", dir.toString(), "x.y", false, false, false);
+
+    assertTrue(template.canExecute());
+    assertFalse(LocalTemplateTrust.isTrusted(settingsFile(), "my.template"));
   }
 
   private static byte[] zip(String... names) throws IOException {
