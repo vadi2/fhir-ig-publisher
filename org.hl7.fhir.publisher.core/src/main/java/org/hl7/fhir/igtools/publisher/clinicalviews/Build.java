@@ -568,7 +568,8 @@ final class Build {
 
   Map<String, Object> baseOf(Map<String, Object> sd) {
     String url = str(or(sd.get("baseDefinition"), ""));
-    if (url.isEmpty() || url.equals("http://hl7.org/fhir/StructureDefinition/" + str(sd.get("type")))) {
+    if (url.isEmpty() || url.equals("http://hl7.org/fhir/StructureDefinition/" + str(sd.get("type"))) || eq(sd.get("kind"), "logical") && List.of(
+      "http://hl7.org/fhir/StructureDefinition/Base", "http://hl7.org/fhir/StructureDefinition/Element").contains(url)) {
       return null;
     }
     Map<String, Object> own = byUrl.get(split(url, "|").get(0));

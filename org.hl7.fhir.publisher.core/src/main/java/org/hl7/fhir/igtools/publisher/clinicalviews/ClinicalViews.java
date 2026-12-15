@@ -147,7 +147,7 @@ public class ClinicalViews {
       });
       List<String> bare = new ArrayList<>();
       for (Map<String, Object> sd : sds) {
-        if (eq(sd.get("derivation"), "constraint") && eq(sd.get("kind"), "resource") && !T(sd.get("abstract"))
+        if ((eq(sd.get("derivation"), "constraint") && eq(sd.get("kind"), "resource") || eq(sd.get("kind"), "logical")) && !T(sd.get("abstract"))
           && !curated.contains(sd.get("id"))) {
           if (sd.containsKey("snapshot")) {
             views.add(autoView(b, sd));
@@ -290,6 +290,18 @@ public class ClinicalViews {
   static Map<String, Object> autoView(Build b, Map<String, Object> sd) {
     Object t = sd.get("type");
     String typ = T(t) ? str(t) : split(str(elements(sd, "snapshot").get(0).get("path")), ".").get(0);
+    if (eq(sd.get("kind"), "logical")) {
+      // a logical model's type is its own address: its initials stand for it
+      String title = b.sdTitle(sd);
+      StringBuilder initials = new StringBuilder();
+      for (String w : Py.head(findall("[^\\W\\d_]+", title), 2)) {
+        initials.appendCodePoint(w.codePointAt(0));
+      }
+      String icon = initials.length() > 0 ? upper(initials.toString()) : "LM";
+      String bare = typ.replaceAll("/+$", "");
+      return dict("id", sd.get("id"), "title", title, "sub", bare.substring(bare.lastIndexOf('/') + 1), "kind", "logical", "icon", icon,
+        "profile", sd.get("id"), "concept", title);
+    }
     StringBuilder caps = new StringBuilder();
     typ.codePoints().forEach(cp -> {
       if (isUpper(new String(Character.toChars(cp)))) {

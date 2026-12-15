@@ -1,0 +1,1 @@
+{"resourceType":"ImplementationGuide","id":"xtehr.eu.ehds.models","url":"http://www.xt-ehr.eu/fhir/models/ImplementationGuide/xtehr.eu.ehds.models","version":"1.0.0","name":"EHDSModels","title":"EHDS Logical Information Models","status":"active","publisher":"Xt-EHR","packageId":"xtehr.eu.ehds.models","fhirVersion":["5.0.0"]}

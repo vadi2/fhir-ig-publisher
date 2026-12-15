@@ -94,6 +94,34 @@ class ClinicalViewsTest {
     assertEquals(Files.readAllLines(dir.resolve("expected-views-warnings.txt"), StandardCharsets.UTF_8), warnings);
   }
 
+  // Xt-EHR EHDS logical models: each gets a view, and an element typed as another model refers to it
+  @Test
+  void matchesTheReferenceImplementationOnLogicalModels() throws IOException, URISyntaxException {
+    Path dir = Path.of(getClass().getResource("/clinicalviews/logical").toURI());
+    Path ig = dir.resolve("ig");
+    JsonObject manifest = JsonParser.parseObject(Files.readString(ig.resolve("package.manifest.json")));
+    JsonObject expansions = JsonParser.parseObject(Files.readString(ig.resolve("expansions.json")));
+
+    ClinicalViews cv = new ClinicalViews(ig.toFile(), List.<File>of(packages.toFile()), manifest, expansions);
+    JsonObject data = cv.build(null);
+
+    JsonObject expected = JsonParser.parseObject(Files.readString(dir.resolve("expected-auto.json"), StandardCharsets.UTF_8));
+    assertEquals(canonical(expected), canonical(data));
+    List<String> warnings = new ArrayList<>();
+    for (String w : cv.warnings()) {
+      warnings.add(w.replace(packages.toString(), "<packages>"));
+    }
+    assertEquals(Files.readAllLines(dir.resolve("expected-auto-warnings.txt"), StandardCharsets.UTF_8), warnings);
+
+    JsonObject report = data.getJsonArray("models").asJsonObjects().stream().filter(m -> m.asString("id").equals("EHDSLaboratoryReport")).findFirst().orElseThrow();
+    assertEquals("logical", report.asString("kind"));
+    assertEquals("Document model", report.getJsonObject("base").asString("title"));
+    JsonObject subject = report.getJsonObject("root").getJsonArray("children").asJsonObjects().get(0).getJsonArray("children").asJsonObjects().get(0);
+    assertEquals("Subject", subject.asString("label"));
+    assertEquals("link", subject.asString("type"));
+    assertEquals("Patient model", subject.asString("target"));
+  }
+
   @Test
   void curatedViewIsShownOnItsProfilesPage() throws Exception {
     Map<String, String> files = ClinicalViews.siteFiles(build("{\"views\":[{\"id\":\"hr\",\"profile\":\"west-a-heart-rate\"},"

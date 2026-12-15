@@ -1403,6 +1403,12 @@ final class Fhir {
             t.put(k, listOf(t.get(k)));
           }
         }
+        String code = str(t.get("code"));
+        if (match("https?://", code) != null && !code.startsWith("http://hl7.org/fhirpath/")) {
+          // a logical model's element typed as another logical model: read as a reference to it
+          t.put("targetProfile", listOf(code));
+          t.put("code", "Reference");
+        }
       }
       Object b = e.get("binding");
       if (T(b) && b instanceof Map && !M(b).containsKey("valueSet")) {
