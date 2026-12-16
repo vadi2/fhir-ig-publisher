@@ -146,6 +146,7 @@ public class ClinicalViews {
         return c != 0 ? c : str(or(x.get("title"), get(x, "name", ""))).compareTo(str(or(y.get("title"), get(y, "name", ""))));
       });
       List<String> bare = new ArrayList<>();
+      int logical = 0;
       for (Map<String, Object> sd : sds) {
         if ((eq(sd.get("derivation"), "constraint") && eq(sd.get("kind"), "resource") || eq(sd.get("kind"), "logical")) && !T(sd.get("abstract"))
           && !curated.contains(sd.get("id"))) {
@@ -153,12 +154,17 @@ public class ClinicalViews {
             views.add(autoView(b, sd));
           } else {
             bare.add(str(sd.get("id")));
+            if (eq(sd.get("kind"), "logical")) {
+              logical++;
+            }
           }
         }
       }
       if (!bare.isEmpty()) {
         java.util.Collections.sort(bare);
-        StringBuilder w = new StringBuilder(bare.size() + " resource profiles have no snapshot and get no view (build the guide to make one):");
+        String what = (logical == bare.size() ? "logical model" : logical > 0 ? "resource profiles and logical model" : "resource profile")
+          + (bare.size() == 1 ? " has no snapshot and gets" : "s have no snapshot and get");
+        StringBuilder w = new StringBuilder(bare.size() + " " + what + " no view (build the guide to make one):");
         for (String x : bare) {
           w.append("\n  ").append(named(b, x));
         }

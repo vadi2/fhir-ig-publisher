@@ -123,6 +123,25 @@ class ClinicalViewsTest {
   }
 
   @Test
+  void namesLogicalModelsThatHaveNoSnapshot(@TempDir Path ig) throws IOException, URISyntaxException {
+    Path src = Path.of(getClass().getResource("/clinicalviews/logical/ig").toURI());
+    try (var files = Files.list(src)) {
+      for (Path f : (Iterable<Path>) files::iterator) {
+        Files.copy(f, ig.resolve(f.getFileName()));
+      }
+    }
+    Path patient = ig.resolve("StructureDefinition-EHDSPatient.json");
+    JsonObject sd = JsonParser.parseObject(Files.readString(patient));
+    sd.remove("snapshot");
+    Files.writeString(patient, JsonParser.compose(sd, true));
+
+    ClinicalViews cv = new ClinicalViews(ig.toFile(), List.<File>of(packages.toFile()),
+      JsonParser.parseObject(Files.readString(ig.resolve("package.manifest.json"))), JsonParser.parseObject(Files.readString(ig.resolve("expansions.json"))));
+    cv.build(null);
+    assertTrue(cv.warnings().contains("1 logical model has no snapshot and gets no view (build the guide to make one):\n  Patient model (EHDSPatient)"), cv.warnings().toString());
+  }
+
+  @Test
   void curatedViewIsShownOnItsProfilesPage() throws Exception {
     Map<String, String> files = ClinicalViews.siteFiles(build("{\"views\":[{\"id\":\"hr\",\"profile\":\"west-a-heart-rate\"},"
       + "{\"id\":\"flow\",\"kind\":\"use-case\",\"profile\":\"west-a-consciousness\"}]}"));
