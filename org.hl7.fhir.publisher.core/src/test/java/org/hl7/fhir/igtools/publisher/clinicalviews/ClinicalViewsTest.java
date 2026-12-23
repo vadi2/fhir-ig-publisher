@@ -141,6 +141,31 @@ class ClinicalViewsTest {
     assertTrue(cv.warnings().contains("1 logical model has no snapshot and gets no view (build the guide to make one):\n  Patient model (EHDSPatient)"), cv.warnings().toString());
   }
 
+  // The definition is the base resource's, so the profile's short that names the element before its codes describes it
+  @Test
+  void keepsAProfilesOwnShortThatNamesTheElement(@TempDir Path ig) throws IOException, URISyntaxException {
+    Path src = Path.of(getClass().getResource("/clinicalviews/us-core/ig").toURI());
+    try (var files = Files.list(src)) {
+      for (Path f : (Iterable<Path>) files::iterator) {
+        Files.copy(f, ig.resolve(f.getFileName()));
+      }
+    }
+    Path profile = ig.resolve("StructureDefinition-us-core-servicerequest.json");
+    JsonObject sd = JsonParser.parseObject(Files.readString(profile));
+    Path core = Files.createDirectories(packages.resolve("hl7.fhir.r4.core#4.0.1/package"));
+    Files.writeString(core.resolve("package.json"), "{\"name\":\"hl7.fhir.r4.core\",\"version\":\"4.0.1\"}");
+    JsonObject base = JsonParser.parseObject(Files.readString(profile));
+    base.set("id", "ServiceRequest").set("url", "http://hl7.org/fhir/StructureDefinition/ServiceRequest").set("name", "ServiceRequest").set("derivation", "specialization");
+    Files.writeString(core.resolve("StructureDefinition-ServiceRequest.json"), JsonParser.compose(base, true));
+    sd.getJsonObject("snapshot").getJsonArray("element").asJsonObjects().stream()
+      .filter(e -> e.asString("id").equals("ServiceRequest.priority")).findFirst().orElseThrow().set("short", "Order urgency: routine | urgent | asap | stat");
+    Files.writeString(profile, JsonParser.compose(sd, true));
+
+    ClinicalViews cv = new ClinicalViews(ig.toFile(), List.<File>of(packages.toFile()),
+      JsonParser.parseObject(Files.readString(ig.resolve("package.manifest.json"))), JsonParser.parseObject(Files.readString(ig.resolve("expansions.json"))));
+    assertTrue(JsonParser.compose(cv.build(null)).contains("\"desc\":\"Order urgency\""));
+  }
+
   @Test
   void curatedViewIsShownOnItsProfilesPage() throws Exception {
     Map<String, String> files = ClinicalViews.siteFiles(build("{\"views\":[{\"id\":\"hr\",\"profile\":\"west-a-heart-rate\"},"

@@ -2778,11 +2778,15 @@ final class Profile {
       }
       return false;
     };
-    // a short that is a code list or in another script than the definition gives way to the definition
-    boolean swap = search(" \\| |\uff5c", shortS) || foreignScript(shortS) && !foreignScript(definition);
+    Map<String, Object> core = !types(e).equals(List.of("Extension")) ? coreElement(e) : new LinkedHashMap<>();
+    // a short that is a code list or in another script than the definition gives way to the definition,
+    // unless the profile wrote the short, naming the element before the list, and left the definition as the base resource has it
+    Matcher namedList = re("[^|\uff5c:\uff1a]+[:\uff1a]\\s+(.+)").matcher(shortS);
+    boolean ownShort = namedList.lookingAt() && CODE_LIST.matcher(namedList.group(1)).lookingAt()
+      && textKey(definition).equals(textKey(core.get("definition"))) && !textKey(shortS).equals(textKey(core.get("short")));
+    boolean swap = search(" \\| |\uff5c", shortS) && !ownShort || foreignScript(shortS) && !foreignScript(definition);
     List<Object> order = swap ? List.of(definition, shortS) : List.of(shortS, definition);
     int shortAt = swap ? 1 : 0;
-    Map<String, Object> core = !types(e).equals(List.of("Extension")) ? coreElement(e) : new LinkedHashMap<>();
     // when the profile's own texts say nothing, its binding's description or the base resource's
     List<Object> own = new ArrayList<>(order);
     own.addAll(extTexts(e));
